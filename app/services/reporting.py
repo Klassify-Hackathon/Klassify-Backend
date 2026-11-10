@@ -48,4 +48,3 @@ def create_authority_report(req: ReportRequest) -> ReportResponse:
             f"(النتيجة: {req.verdict}، تقدير التلاعب: {pct_str})."
         ),
     )
-

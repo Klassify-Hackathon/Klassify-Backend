@@ -4,7 +4,7 @@ import threading
 from typing import Any, Dict, Optional, Tuple
 
 import torch
-from app.config import settings
+from app.config import AUDIO_MODEL_ID, IMAGE_MODEL_ID, settings
 
 logger = logging.getLogger("klassify.models")
 
@@ -21,7 +21,6 @@ def resolve_device() -> str:
 
 
 def _hf_hub_reachable(timeout: float = 0.8) -> bool:
-    """Fast check so sandboxed/offline environments don't hang on urllib3 retries."""
     try:
         with socket.create_connection(("huggingface.co", 443), timeout=timeout):
             return True
@@ -30,16 +29,10 @@ def _hf_hub_reachable(timeout: float = 0.8) -> bool:
 
 
 class ModelRegistry:
-    """
-    Thread-safe lazy-loading registry for local Hugging Face / PyTorch models.
-    Enforces `trust_remote_code=False` to prevent arbitrary code execution during model loading.
-    """
-
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.device: str = resolve_device()
         self._image_deepfake: Optional[Tuple[Any, Any]] = None
-        self._image_aigen: Optional[Tuple[Any, Any]] = None
         self._audio_deepfake: Optional[Tuple[Any, Any]] = None
         self._text_ai: Optional[Tuple[Any, Any]] = None
         self._load_errors: Dict[str, str] = {}
@@ -60,7 +53,7 @@ class ModelRegistry:
             try:
                 from transformers import AutoImageProcessor, AutoModelForImageClassification
 
-                model_id = settings.hf_deepfake_image_model
+                model_id = IMAGE_MODEL_ID
                 local_only = self._local_only_flag()
                 logger.info(f"Loading local HF visual deepfake model: {model_id} on {self.device}")
                 processor = AutoImageProcessor.from_pretrained(
@@ -78,37 +71,6 @@ class ModelRegistry:
                 self._load_errors["image_deepfake"] = "unavailable_offline_or_unloaded"
                 return None
 
-    def get_image_aigen_model(self) -> Optional[Tuple[Any, Any]]:
-        if not settings.enable_hf_models:
-            return None
-        if self._image_aigen is not None:
-            return self._image_aigen
-        if "image_aigen" in self._load_errors:
-            return None
-        with self._lock:
-            if self._image_aigen is not None:
-                return self._image_aigen
-            try:
-                from transformers import AutoImageProcessor, AutoModelForImageClassification
-
-                model_id = settings.hf_ai_image_model
-                local_only = self._local_only_flag()
-                logger.info(f"Loading local HF AI-image detector: {model_id} on {self.device}")
-                processor = AutoImageProcessor.from_pretrained(
-                    model_id, local_files_only=local_only, trust_remote_code=False
-                )
-                model = AutoModelForImageClassification.from_pretrained(
-                    model_id, local_files_only=local_only, trust_remote_code=False
-                )
-                model.to(self.device)
-                model.eval()
-                self._image_aigen = (processor, model)
-                return self._image_aigen
-            except Exception as exc:
-                logger.warning(f"AI-image HF model unavailable ({exc}); using forensic DSP/vision pipeline.")
-                self._load_errors["image_aigen"] = "unavailable_offline_or_unloaded"
-                return None
-
     def get_audio_deepfake_model(self) -> Optional[Tuple[Any, Any]]:
         if not settings.enable_hf_models:
             return None
@@ -122,7 +84,7 @@ class ModelRegistry:
             try:
                 from transformers import AutoFeatureExtractor, AutoModelForAudioClassification
 
-                model_id = settings.hf_audio_deepfake_model
+                model_id = AUDIO_MODEL_ID
                 local_only = self._local_only_flag()
                 logger.info(f"Loading local HF audio deepfake detector: {model_id} on {self.device}")
                 extractor = AutoFeatureExtractor.from_pretrained(
@@ -179,16 +141,14 @@ class ModelRegistry:
             "hf_models_enabled": settings.enable_hf_models,
             "trust_remote_code": False,
             "configured_models": {
-                "visual_deepfake": settings.hf_deepfake_image_model,
-                "visual_ai_generator": settings.hf_ai_image_model,
-                "audio_voice_clone": settings.hf_audio_deepfake_model,
-                "text_ai_detector": settings.hf_text_ai_model,
+                "IMAGE_MODEL_ID": IMAGE_MODEL_ID,
+                "AUDIO_MODEL_ID": AUDIO_MODEL_ID,
+                "visual_deepfake": IMAGE_MODEL_ID,
+                "audio_voice_clone": AUDIO_MODEL_ID,
             },
             "loaded": {
                 "visual_deepfake": self._image_deepfake is not None,
-                "visual_ai_generator": self._image_aigen is not None,
                 "audio_voice_clone": self._audio_deepfake is not None,
-                "text_ai_detector": self._text_ai is not None,
             },
             "load_notes": self._load_errors,
         }

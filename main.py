@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from app.api.Deep_Fake_img import router as deepfake_img_router
 from app.api.Deep_Fake_Video import router as deepfake_video_router
 from app.api.routes import router
-from app.config import settings
+from app.config import AUDIO_MODEL_ID, IMAGE_MODEL_ID, settings
 from app.detectors.model_registry import registry
 
 logging.basicConfig(
@@ -37,17 +37,15 @@ def get_lan_ip() -> str:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     lan_ip = get_lan_ip()
-    logger.info(f"🛡️  Starting {settings.app_name} v{settings.version}")
-    logger.info(f"⚡ Compute Device: {registry.device.upper()}")
-    logger.info(f"📱 Expo Go LAN URL: http://{lan_ip}:{settings.port}")
+    logger.info(f"Starting {settings.app_name} v{settings.version}")
+    logger.info(f"Compute Device: {registry.device.upper()}")
+    logger.info(f"IMAGE_MODEL_ID: {IMAGE_MODEL_ID}")
+    logger.info(f"AUDIO_MODEL_ID: {AUDIO_MODEL_ID}")
+    logger.info(f"Expo Go LAN URL: http://{lan_ip}:{settings.port}")
     if settings.preload_models:
-        logger.info("Preloading local Hugging Face models...")
         registry.get_image_deepfake_model()
-        registry.get_image_aigen_model()
         registry.get_audio_deepfake_model()
-        registry.get_text_ai_model()
     yield
-    logger.info("Shutting down KLASSIFY Backend.")
 
 
 is_prod = settings.environment.lower() == "production"
@@ -55,25 +53,17 @@ is_prod = settings.environment.lower() == "production"
 app = FastAPI(
     title=settings.app_name,
     version=settings.version,
-    description=(
-        "Multimodal Deepfake, AI-Generated Media & Scam Message Detection Backend "
-        "for Video, Image, Audio, and Text Messages (English & Arabic). "
-        "Combines C2PA Content Credentials, Local Hugging Face Models, Signal Forensics, "
-        "and Weighted Log-Odds Fusion."
-    ),
     docs_url=None if is_prod else "/docs",
     redoc_url=None if is_prod else "/redoc",
     lifespan=lifespan,
 )
 
-# Bounded sliding-window per-IP rate limiter state
 _rate_lock = threading.Lock()
 _request_windows: Dict[str, Deque[float]] = defaultdict(deque)
 
 
 @app.middleware("http")
 async def security_and_rate_limit_middleware(request: Request, call_next):
-    # 1. Early Content-Length header enforcement (prevents large payload buffering)
     content_length = request.headers.get("content-length")
     if content_length:
         try:
@@ -86,8 +76,7 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
         except ValueError:
             return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
 
-    # 2. Optional constant-time API Key authentication for protected endpoints
-    if settings.api_key and request.url.path.startswith(("/analyze", "/report", "/samples", "/deepfake_img", "/deepfake_video")):
+    if settings.api_key and request.url.path.startswith(("/api/", "/analyze", "/report", "/samples")):
         provided_key = request.headers.get("x-api-key") or ""
         if not provided_key:
             auth_header = request.headers.get("authorization") or ""
@@ -99,13 +88,11 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
                 content={"detail": "Unauthorized: valid API key required."},
             )
 
-    # 3. Bounded sliding-window rate limit per client IP
     client_ip = request.client.host if request.client else "local"
     now = time.monotonic()
     limit = settings.rate_limit_per_minute
     if limit > 0:
         with _rate_lock:
-            # Evict stale buckets if IP table reaches max capacity (prevents memory exhaustion via IP spoofing)
             if client_ip not in _request_windows and len(_request_windows) >= settings.max_tracked_ips:
                 stale_ips = [ip for ip, dq in _request_windows.items() if not dq or (now - dq[-1] > 60.0)]
                 for ip in stale_ips:
@@ -127,7 +114,6 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
 
     response = await call_next(request)
 
-    # 4. OWASP API Security Headers
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"

@@ -17,14 +17,10 @@ from app.services.samples import SAMPLES_CATALOG, run_sample_analysis
 
 router = APIRouter()
 
-CHUNK_SIZE = 64 * 1024  # 64 KB streaming chunks
+CHUNK_SIZE = 64 * 1024
 
 
 async def _read_upload_bounded(file: UploadFile, max_bytes: int) -> bytes:
-    """
-    Reads an UploadFile in 64KB chunks, checks magic bytes on the first chunk,
-    and aborts immediately with HTTP 413 if the payload exceeds `max_bytes`.
-    """
     chunks: List[bytes] = []
     total = 0
     first_chunk = True
@@ -49,22 +45,52 @@ async def _read_upload_bounded(file: UploadFile, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
+async def _handle_media_upload(file: UploadFile, explicit_kind: str) -> AnalyzeResponse:
+    max_bytes = settings.max_upload_mb * 1024 * 1024
+    data = await _read_upload_bounded(file, max_bytes=max_bytes)
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    try:
+        return run_file_analysis(
+            file_bytes=data,
+            filename=file.filename or f"upload.{explicit_kind}",
+            mime_type=file.content_type,
+            explicit_kind=explicit_kind,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=415, detail=str(exc))
+
+
+@router.post("/api/image", response_model=AnalyzeResponse)
+async def analyze_image_api(file: UploadFile = File(...)):
+    return await _handle_media_upload(file, "image")
+
+
+@router.post("/api/video", response_model=AnalyzeResponse)
+async def analyze_video_api(file: UploadFile = File(...)):
+    return await _handle_media_upload(file, "video")
+
+
+@router.post("/api/audio", response_model=AnalyzeResponse)
+async def analyze_audio_api(file: UploadFile = File(...)):
+    return await _handle_media_upload(file, "audio")
+
+
 @router.get("/")
 async def root():
     return {
         "name": settings.app_name,
         "version": settings.version,
-        "challenge": "UAE Hackathon 2026 · Challenge #40: Building Trust in Digital Content",
-        "modalities": ["video", "image", "audio", "text"],
         "endpoints": {
-            "analyze_multimodal": "POST /analyze (multipart/form-data: file or text)",
-            "analyze_text": "POST /analyze/text (application/json: { text, sender, lang })",
-            "samples_list": "GET /samples",
-            "sample_analyze": "POST /samples/{sample_id}/analyze",
+            "image": "POST /api/image",
+            "video": "POST /api/video",
+            "audio": "POST /api/audio",
+            "analyze": "POST /analyze",
+            "analyze_text": "POST /analyze/text",
+            "samples": "GET /samples",
             "report": "POST /report",
             "models": "GET /models",
             "health": "GET /health",
-            "docs": "GET /docs",
         },
     }
 
