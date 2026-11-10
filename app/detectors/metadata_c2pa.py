@@ -2,7 +2,7 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 from PIL import ExifTags, Image
 from app.config import settings
@@ -10,7 +10,6 @@ from app.schemas import C2PAResult, Kind, Signal
 
 Image.MAX_IMAGE_PIXELS = settings.max_image_pixels
 
-# Known AI generation tools & watermarks in C2PA / EXIF / XMP / PNG chunks / MP4 atoms
 AI_GENERATOR_SIGNATURES: List[Tuple[str, str]] = [
     ("midjourney", "Midjourney"),
     ("dall-e", "OpenAI DALL-E"),
@@ -72,7 +71,6 @@ SOCIAL_RECOMPRESSION_HINTS = [
 
 
 def _probe_ffprobe(file_path: Path) -> Dict[str, Any]:
-    """Run ffprobe with restricted protocol whitelist to extract container and stream metadata safely."""
     try:
         proc = subprocess.run(
             [
@@ -100,11 +98,28 @@ def _probe_ffprobe(file_path: Path) -> Dict[str, Any]:
     return {}
 
 
+def _probe_exiftool(file_path: Path) -> Dict[str, Any]:
+    try:
+        proc = subprocess.run(
+            ["exiftool", "-j", "-n", "--", str(file_path.resolve())],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            parsed = json.loads(proc.stdout)
+            if isinstance(parsed, list) and parsed:
+                item = dict(parsed[0])
+                item.pop("SourceFile", None)
+                item.pop("Directory", None)
+                return item
+    except Exception:
+        pass
+    return _extract_image_exif(file_path)
+
+
 def _scan_raw_binary_markers(file_path: Path) -> Dict[str, Any]:
-    """
-    Inspect the first and last 256KB of the file for JUMBF/C2PA boxes (`c2pa`, `jumb`, `c2ma`),
-    XMP packets, PNG `tEXt`/`iTXt` SD parameters, and IPTC DigitalSourceType URIs.
-    """
     findings: Dict[str, Any] = {
         "has_jumb_c2pa_box": False,
         "matched_ai_generators": [],
@@ -145,11 +160,8 @@ def _scan_raw_binary_markers(file_path: Path) -> Dict[str, Any]:
 
 
 def _inspect_c2pa(file_path: Path, raw_findings: Dict[str, Any]) -> C2PAResult:
-    """
-    Attempt official c2pa-python verification first; fall back to binary JUMBF/C2PA inspection.
-    """
     try:
-        import c2pa  # type: ignore
+        import c2pa
 
         reader = c2pa.Reader.from_file(str(file_path))
         manifest_json_str = reader.json()
@@ -245,19 +257,20 @@ def _extract_image_exif(file_path: Path) -> Dict[str, Any]:
 def analyze_metadata_and_c2pa(file_path: Path, kind: Kind, original_filename: str = "") -> Tuple[Signal, C2PAResult, Dict[str, Any]]:
     raw_findings = _scan_raw_binary_markers(file_path)
     c2pa_res = _inspect_c2pa(file_path, raw_findings)
-    ffprobe_data = _probe_ffprobe(file_path) if kind in ("video", "audio") else {}
-    exif_data = _extract_image_exif(file_path) if kind == "image" else {}
+    ffprobe_data = _probe_ffprobe(file_path)
+    exiftool_data = _probe_exiftool(file_path)
+    exif_data = _extract_image_exif(file_path) if kind == "image" else exiftool_data
 
-    exif_tags = exif_data.get("exif_tags", {})
-    make = str(exif_tags.get("Make", "")).strip()
-    model = str(exif_tags.get("Model", "")).strip()
-    software = str(exif_tags.get("Software", "")).strip()
+    exif_tags = exif_data.get("exif_tags", exiftool_data) if isinstance(exif_data, dict) else {}
+    make = str(exif_tags.get("Make", exiftool_data.get("Make", ""))).strip()
+    model = str(exif_tags.get("Model", exiftool_data.get("Model", ""))).strip()
+    software = str(exif_tags.get("Software", exiftool_data.get("Software", ""))).strip()
 
     format_tags = ffprobe_data.get("format", {}).get("tags", {}) if ffprobe_data else {}
     encoder = str(format_tags.get("encoder", format_tags.get("software", ""))).strip()
 
     ai_generators = list(raw_findings.get("matched_ai_generators", []))
-    combined_meta_str = f"{make} {model} {software} {encoder} {json.dumps(exif_data.get('png_or_header_info', {}))}".lower()
+    combined_meta_str = f"{make} {model} {software} {encoder} {json.dumps(exif_data)} {json.dumps(exiftool_data)}".lower()
     for needle, label in AI_GENERATOR_SIGNATURES:
         if needle in combined_meta_str and label not in ai_generators:
             ai_generators.append(label)
@@ -275,6 +288,8 @@ def analyze_metadata_and_c2pa(file_path: Path, kind: Kind, original_filename: st
         "ai_watermarks_found": ai_generators,
         "has_sd_prompt_chunk": raw_findings.get("has_sd_parameters_chunk", False),
         "social_media_stripped": social_stripped,
+        "ffprobe": ffprobe_data.get("format", {}) if ffprobe_data else {},
+        "exiftool": exiftool_data,
     }
 
     if ffprobe_data:
@@ -291,7 +306,7 @@ def analyze_metadata_and_c2pa(file_path: Path, kind: Kind, original_filename: st
             status="flag",
             score=0.96,
             confidence=0.98,
-            model="c2pa-python + JUMBF Inspector",
+            model="c2pa-python + exiftool + ffprobe",
             summary_en=f"Verified C2PA Content Credential confirms this file was generated with AI ({gen_name}).",
             summary_ar=f"تؤكد شهادة المحتوى الرقمية (C2PA) أن هذا الملف مولّد بالذكاء الاصطناعي ({gen_name}).",
             details=meta_details,
@@ -303,7 +318,7 @@ def analyze_metadata_and_c2pa(file_path: Path, kind: Kind, original_filename: st
             status="flag",
             score=0.92,
             confidence=0.94,
-            model="EXIF/XMP/Container Forensic Scanner",
+            model="c2pa-python + exiftool + ffprobe",
             summary_en=f"File metadata contains explicit AI generation signatures ({gen_str}).",
             summary_ar=f"تحتوي البيانات الوصفية للملف على بصمات صريحة لأدوات الذكاء الاصطناعي ({gen_str}).",
             details=meta_details,
@@ -314,7 +329,7 @@ def analyze_metadata_and_c2pa(file_path: Path, kind: Kind, original_filename: st
             status="ok",
             score=0.08,
             confidence=0.95,
-            model="c2pa-python Provenance Verifier",
+            model="c2pa-python + exiftool + ffprobe",
             summary_en=f"Cryptographic C2PA capture credential verified ({c2pa_res.issuer}).",
             summary_ar=f"تم التحقق من شهادة الالتقاط الأصلية الموثقة رقميًا ({c2pa_res.issuer}).",
             details=meta_details,
@@ -325,7 +340,7 @@ def analyze_metadata_and_c2pa(file_path: Path, kind: Kind, original_filename: st
             status="ok",
             score=0.18,
             confidence=0.75,
-            model="EXIF Hardware Provenance Check",
+            model="c2pa-python + exiftool + ffprobe",
             summary_en=f"Standard hardware camera metadata present ({make} {model}).",
             summary_ar=f"تتوفر بيانات كاميرا أصلية قياسية ({make} {model}).",
             details=meta_details,
@@ -346,10 +361,10 @@ def analyze_metadata_and_c2pa(file_path: Path, kind: Kind, original_filename: st
             status="unknown",
             score=None,
             confidence=0.0,
-            model="c2pa-python + EXIF/ffprobe",
+            model="c2pa-python + exiftool + ffprobe",
             summary_en=reason_en,
             summary_ar=reason_ar,
             details=meta_details,
         )
 
-    return sig, c2pa_res, {"metadata": meta_details, "exif": exif_data}
+    return sig, c2pa_res, {"metadata": meta_details, "exif": exif_data, "ffprobe": ffprobe_data}

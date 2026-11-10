@@ -13,6 +13,52 @@ from app.services.samples import (
 client = TestClient(app)
 
 
+def test_api_image_endpoint():
+    data, fname, mime = _build_synthetic_ai_image()
+    res = client.post(
+        "/api/image",
+        files={"file": (fname, data, mime)},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["kind"] == "image"
+    assert body["verdict"] == "fake"
+    assert body["fake_probability"] >= 0.75
+    assert body["privacy"]["file_deleted"] is True
+    assert any(s["key"] == "meta" and s["status"] == "flag" for s in body["signals"])
+    assert any(s["key"] == "visual" for s in body["signals"])
+
+
+def test_api_video_endpoint():
+    data, fname, mime = _build_deepfake_video()
+    res = client.post(
+        "/api/video",
+        files={"file": (fname, data, mime)},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["kind"] == "video"
+    assert body["verdict"] == "fake"
+    assert body["fake_probability"] >= 0.75
+    assert body["privacy"]["file_deleted"] is True
+    assert "mean_frame_score" in body["forensics"]["visual"]
+    assert body["forensics"]["visual"]["frames_analyzed"] <= 8
+
+
+def test_api_audio_endpoint():
+    data, fname, mime = _build_cloned_voice_wav()
+    res = client.post(
+        "/api/audio",
+        files={"file": (fname, data, mime)},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["kind"] == "audio"
+    assert body["verdict"] == "fake"
+    assert any(s["key"] == "voice" and s["status"] == "flag" for s in body["signals"])
+    assert body["privacy"]["file_deleted"] is True
+
+
 def test_health_and_models():
     res = client.get("/health")
     assert res.status_code == 200
@@ -40,19 +86,15 @@ def test_security_headers_and_cors():
 
 
 def test_forbidden_executable_magic_bytes_rejected():
-    # Disguised ELF binary
     elf_res = client.post(
-        "/analyze",
+        "/api/image",
         files={"file": ("photo.jpg", b"\x7fELF\x02\x01\x01\x00fake-binary-payload", "image/jpeg")},
-        data={"kind": "image"},
     )
     assert elf_res.status_code == 415
 
-    # Disguised shell script
     sh_res = client.post(
-        "/analyze",
-        files={"file": ("voice.wav", b"#!/bin/sh\nrm -rf /\n", "audio/wav")},
-        data={"kind": "audio"},
+        "/api/audio",
+        files={"file": ("voice.wav", bytes.fromhex("2321") + b"/bin/sh\nrm -rf /\n", "audio/wav")},
     )
     assert sh_res.status_code == 415
 
@@ -60,11 +102,9 @@ def test_forbidden_executable_magic_bytes_rejected():
 def test_optional_api_key_authentication(monkeypatch):
     monkeypatch.setattr(settings, "api_key", "super-secret-hackathon-key")
 
-    # Unauthenticated request to /analyze/text is rejected with 401
     unauth = client.post("/analyze/text", json={"text": "Hello world test message"})
     assert unauth.status_code == 401
 
-    # Request with valid X-API-Key succeeds
     auth_ok = client.post(
         "/analyze/text",
         json={"text": "Hey! Are we still meeting at 7pm for dinner?"},
@@ -79,9 +119,8 @@ def test_path_traversal_and_unsafe_extension_sanitization():
 
     data, _, _ = _build_authentic_camera_image()
     res = client.post(
-        "/analyze",
+        "/api/image",
         files={"file": ("../../../evil_playlist.m3u8", data, "image/jpeg")},
-        data={"kind": "image"},
     )
     assert res.status_code == 200
     body = res.json()
@@ -91,9 +130,8 @@ def test_path_traversal_and_unsafe_extension_sanitization():
 
 def test_corrupt_image_graceful_handling():
     res = client.post(
-        "/analyze",
+        "/api/image",
         files={"file": ("corrupt.jpg", b"not-a-valid-jpeg-header-at-all", "image/jpeg")},
-        data={"kind": "image"},
     )
     assert res.status_code == 200
     body = res.json()
@@ -125,29 +163,11 @@ def test_report_input_validation():
     assert no_consent.status_code == 400
 
 
-def test_analyze_ai_image_flagged():
-    data, fname, mime = _build_synthetic_ai_image()
-    res = client.post(
-        "/analyze",
-        files={"file": (fname, data, mime)},
-        data={"kind": "image"},
-    )
-    assert res.status_code == 200
-    body = res.json()
-    assert body["kind"] == "image"
-    assert body["verdict"] == "fake"
-    assert body["fake_probability"] >= 0.75
-    assert body["privacy"]["file_deleted"] is True
-    assert any(s["key"] == "meta" and s["status"] == "flag" for s in body["signals"])
-    assert any(s["key"] == "visual" for s in body["signals"])
-
-
 def test_analyze_authentic_camera_image_ok():
     data, fname, mime = _build_authentic_camera_image()
     res = client.post(
-        "/analyze",
+        "/api/image",
         files={"file": (fname, data, mime)},
-        data={"kind": "image"},
     )
     assert res.status_code == 200
     body = res.json()
@@ -157,46 +177,16 @@ def test_analyze_authentic_camera_image_ok():
     assert body["privacy"]["file_deleted"] is True
 
 
-def test_analyze_cloned_voice_flagged():
-    data, fname, mime = _build_cloned_voice_wav()
-    res = client.post(
-        "/analyze",
-        files={"file": (fname, data, mime)},
-        data={"kind": "audio"},
-    )
-    assert res.status_code == 200
-    body = res.json()
-    assert body["kind"] == "audio"
-    assert body["verdict"] == "fake"
-    assert any(s["key"] == "voice" and s["status"] == "flag" for s in body["signals"])
-    assert body["privacy"]["file_deleted"] is True
-
-
 def test_analyze_natural_voice_ok():
     data, fname, mime = _build_natural_voice_wav()
     res = client.post(
-        "/analyze",
+        "/api/audio",
         files={"file": (fname, data, mime)},
-        data={"kind": "audio"},
     )
     assert res.status_code == 200
     body = res.json()
     assert body["kind"] == "audio"
     assert body["verdict"] in ("ok", "unsure")
-    assert body["privacy"]["file_deleted"] is True
-
-
-def test_analyze_deepfake_video_flagged():
-    data, fname, mime = _build_deepfake_video()
-    res = client.post(
-        "/analyze",
-        files={"file": (fname, data, mime)},
-        data={"kind": "video"},
-    )
-    assert res.status_code == 200
-    body = res.json()
-    assert body["verdict"] == "fake"
-    assert body["fake_probability"] >= 0.75
     assert body["privacy"]["file_deleted"] is True
 
 

@@ -9,27 +9,14 @@ ReportChannel = Literal["uae_ecrime", "tdra", "aman", "moi"]
 
 
 class Signal(BaseModel):
-    """
-    Backwards-compatible with Klassify mobile app `{ key, status }`
-    while adding rich forensic telemetry for the upgraded 1000x UI.
-    """
     key: SignalKey
     status: SignalStatus
-    score: Optional[float] = Field(
-        default=None,
-        description="Calibrated fake/manipulation probability in [0.0, 1.0]; None if unknown.",
-    )
-    confidence: float = Field(
-        default=0.0,
-        description="Detector confidence in this signal in [0.0, 1.0].",
-    )
-    model: str = Field(
-        default="heuristic",
-        description="Identifier of the local Hugging Face model + forensic pipeline used.",
-    )
-    summary_en: str = Field(default="", description="Plain-English explanation of what was found.")
-    summary_ar: str = Field(default="", description="Plain-Arabic explanation of what was found.")
-    details: Dict[str, Any] = Field(default_factory=dict, description="Structured forensic breakdown.")
+    score: Optional[float] = Field(default=None)
+    confidence: float = Field(default=0.0)
+    model: str = Field(default="heuristic")
+    summary_en: str = Field(default="")
+    summary_ar: str = Field(default="")
+    details: Dict[str, Any] = Field(default_factory=dict)
 
 
 class C2PAResult(BaseModel):
@@ -62,12 +49,12 @@ class AudioSegmentScore(BaseModel):
 
 
 class FusionBreakdown(BaseModel):
-    fake_probability: float = Field(..., description="Final fused probability P = 1 / (1 + e^-S)")
-    confidence_percent: int = Field(..., description="User-facing confidence percentage (50-98%)")
-    log_odds_sum: float = Field(..., description="Weighted sum of log-odds S = sum(w_i * ln(p_i / (1 - p_i)))")
-    max_signal_spread: float = Field(default=0.0, description="Difference between highest and lowest signal probabilities")
-    disagreement_triggered: bool = Field(default=False, description="True if signals differed by more than 0.40")
-    c2pa_override: Optional[str] = Field(default=None, description="If C2PA Content Credentials overrode or adjusted the score")
+    fake_probability: float
+    confidence_percent: int
+    log_odds_sum: float
+    max_signal_spread: float = 0.0
+    disagreement_triggered: bool = False
+    c2pa_override: Optional[str] = None
     weights_used: Dict[str, float] = Field(default_factory=dict)
     formula: str = "P = 1 / (1 + exp(-Σ w_i · ln(p_i / (1 - p_i))))"
 
@@ -92,11 +79,6 @@ class PrivacyAttestation(BaseModel):
 
 
 class AnalyzeResponse(BaseModel):
-    """
-    Unified response returned by POST /analyze and POST /analyze/text.
-    100% compatible with the original Klassify `{ verdict, signals }` contract
-    plus comprehensive multimodal forensics.
-    """
     verdict: Verdict
     signals: List[Signal]
     kind: Kind
@@ -111,8 +93,8 @@ class AnalyzeResponse(BaseModel):
 
 
 class TextAnalyzeRequest(BaseModel):
-    text: str = Field(..., min_length=3, max_length=20000, description="Suspicious message, SMS, WhatsApp text, or email.")
-    sender: Optional[str] = Field(default=None, max_length=128, description="Optional sender phone number, handle, or display name.")
+    text: str = Field(..., min_length=3, max_length=20000)
+    sender: Optional[str] = Field(default=None, max_length=128)
     lang: Literal["en", "ar", "auto"] = "auto"
 
 
@@ -122,7 +104,7 @@ class ReportRequest(BaseModel):
     sha256_hash: Optional[str] = Field(default=None, max_length=128, pattern=r"^[a-fA-F0-9]{0,64}$")
     fake_probability: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     notes: Optional[str] = Field(default=None, max_length=1000)
-    channel: ReportChannel = Field(default="uae_ecrime", description="Target authority channel (uae_ecrime, tdra, aman, moi)")
+    channel: ReportChannel = Field(default="uae_ecrime")
     consent_granted: bool = True
 
 

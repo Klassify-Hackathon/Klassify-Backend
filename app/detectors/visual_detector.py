@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import torch
 from PIL import Image, ImageChops, ImageFilter
-from app.config import settings
+from app.config import IMAGE_MODEL_ID, settings
 from app.detectors.model_registry import registry
 from app.schemas import FrameScore, Signal
 
@@ -15,13 +15,8 @@ Image.MAX_IMAGE_PIXELS = settings.max_image_pixels
 
 
 def _compute_ela_score(img: Image.Image) -> float:
-    """
-    Error Level Analysis (ELA): re-compresses at JPEG quality 90 and measures
-    spatial inconsistency between 16x16 macroblocks (splicing / face-swap / AI inpainting).
-    """
     try:
         rgb = img.convert("RGB")
-        # Cap dimensions to 1024x1024 to prevent memory exhaustion on large images
         if max(rgb.size) > 1024:
             rgb.thumbnail((1024, 1024), Image.Resampling.BILINEAR)
 
@@ -54,9 +49,6 @@ def _compute_ela_score(img: Image.Image) -> float:
 
 
 def _compute_fft_spectral_score(img: Image.Image) -> float:
-    """
-    2D Fast Fourier Transform (FFT) azimuthal high-frequency spectrum check.
-    """
     try:
         gray = img.convert("L").resize((256, 256), Image.Resampling.BILINEAR)
         arr = np.asarray(gray, dtype=np.float32)
@@ -91,9 +83,6 @@ def _compute_fft_spectral_score(img: Image.Image) -> float:
 
 
 def _compute_noise_residual_score(img: Image.Image) -> float:
-    """
-    Checks sensor noise residual smoothness.
-    """
     try:
         gray = img.convert("L").resize((256, 256), Image.Resampling.BILINEAR)
         blurred = gray.filter(ImageFilter.MedianFilter(size=3))
@@ -153,30 +142,16 @@ def score_single_image(img: Image.Image) -> Dict[str, Any]:
     forensic_score = round(0.40 * ela + 0.35 * fft + 0.25 * noise, 4)
 
     hf_deepfake_score = _run_hf_image_classifier(img, registry.get_image_deepfake_model())
-    hf_aigen_score = _run_hf_image_classifier(img, registry.get_image_aigen_model())
 
-    active_models: List[str] = []
-    ml_scores: List[float] = []
+    active_models: List[str] = [IMAGE_MODEL_ID]
     if hf_deepfake_score is not None:
-        ml_scores.append(hf_deepfake_score)
-        active_models.append(settings.hf_deepfake_image_model)
-    if hf_aigen_score is not None:
-        ml_scores.append(hf_aigen_score)
-        active_models.append(settings.hf_ai_image_model)
-
-    if ml_scores:
-        peak_ml = max(ml_scores)
-        mean_ml = float(np.mean(ml_scores))
-        combined = 0.45 * peak_ml + 0.25 * mean_ml + 0.30 * forensic_score
+        combined = round(0.70 * hf_deepfake_score + 0.30 * forensic_score, 4)
     else:
         combined = forensic_score
-
-    active_models.append("ELA+2D-FFT+PRNU Forensics")
 
     return {
         "combined_score": round(float(combined), 4),
         "hf_deepfake_score": hf_deepfake_score,
-        "hf_aigen_score": hf_aigen_score,
         "ela_anomaly_score": ela,
         "fft_periodic_score": fft,
         "noise_residual_score": noise,
@@ -196,7 +171,7 @@ def analyze_image_file(file_path: Path) -> Tuple[Signal, Dict[str, Any]]:
             status="unknown",
             score=None,
             confidence=0.0,
-            model="ELA+2D-FFT+PRNU Forensics",
+            model=IMAGE_MODEL_ID,
             summary_en="Image file could not be decoded or exceeded safety pixel limits.",
             summary_ar="تعذر فك ترميز ملف الصورة أو تجاوز حدود الأمان.",
             details={"decode_error": True},
@@ -207,16 +182,15 @@ def analyze_image_file(file_path: Path) -> Tuple[Signal, Dict[str, Any]]:
     if score >= 0.65:
         status = "flag"
         summary_en = (
-            f"Visual detectors flagged synthetic/editing patterns ({int(score * 100)}% anomaly score: "
-            f"ELA={res['ela_anomaly_score']:.2f}, FFT={res['fft_periodic_score']:.2f})."
+            f"Image classifier ({IMAGE_MODEL_ID}) flagged manipulation ({int(score * 100)}% fake probability)."
         )
         summary_ar = (
-            f"رصدت نماذج الفحص البصري أنماط توليد اصطناعي أو تعديل ({int(score * 100)}% مؤشر الشذوذ)."
+            f"رصد مصنّف الصور علامات توليد اصطناعي أو تعديل ({int(score * 100)}% احتمالية التزييف)."
         )
     elif score <= 0.35:
         status = "ok"
-        summary_en = "Visual neural network and frequency-domain checks found natural image characteristics."
-        summary_ar = "أظهرت الشبكات العصبية البصرية وفحص الترددات خصائص صورة طبيعية."
+        summary_en = "Image classifier found natural image characteristics."
+        summary_ar = "أظهر فحص الصورة خصائص بصرية طبيعية."
     else:
         status = "unknown"
         summary_en = "Visual analysis found borderline compression or lighting patterns; inconclusive on its own."
@@ -229,10 +203,10 @@ def analyze_image_file(file_path: Path) -> Tuple[Signal, Dict[str, Any]]:
 
     sig = Signal(
         key="visual",
-        status=status,  # type: ignore[arg-type]
+        status=status,
         score=score,
         confidence=round(min(0.96, 0.60 + abs(score - 0.5) * 0.7), 3),
-        model=" + ".join(res["models_used"]),
+        model=IMAGE_MODEL_ID,
         summary_en=summary_en,
         summary_ar=summary_ar,
         details=details,
@@ -270,14 +244,13 @@ def _get_video_duration(file_path: Path) -> float:
 
 def analyze_video_visuals(file_path: Path) -> Tuple[Signal, Dict[str, Any]]:
     duration = _get_video_duration(file_path)
-    num_frames = min(settings.max_video_frames, max(3, int(duration * 1.5)))
+    num_frames = settings.max_video_frames
 
     frame_scores: List[FrameScore] = []
-    frame_arrays: List[np.ndarray] = []
-    models_used: List[str] = []
+    models_used: List[str] = [IMAGE_MODEL_ID]
 
     with tempfile.TemporaryDirectory(prefix="klassify_frames_") as tmpdir:
-        fps_expr = f"{num_frames}/{max(1.0, duration):.2f}"
+        fps_expr = f"{num_frames}/{max(0.5, duration):.4f}"
         out_pattern = str(Path(tmpdir) / "frame_%03d.jpg")
         subprocess.run(
             [
@@ -303,7 +276,7 @@ def analyze_video_visuals(file_path: Path) -> Tuple[Signal, Dict[str, Any]]:
             check=False,
         )
 
-        extracted_files = sorted(Path(tmpdir).glob("frame_*.jpg"))
+        extracted_files = sorted(Path(tmpdir).glob("frame_*.jpg"))[:num_frames]
         if not extracted_files:
             first_frame = Path(tmpdir) / "frame_001.jpg"
             subprocess.run(
@@ -333,9 +306,6 @@ def analyze_video_visuals(file_path: Path) -> Tuple[Signal, Dict[str, Any]]:
             try:
                 with Image.open(fpath) as img:
                     f_res = score_single_image(img)
-                    models_used = f_res["models_used"]
-                    gray_small = np.asarray(img.convert("L").resize((128, 128)), dtype=np.float32)
-                    frame_arrays.append(gray_small)
             except Exception:
                 continue
 
@@ -346,7 +316,7 @@ def analyze_video_visuals(file_path: Path) -> Tuple[Signal, Dict[str, Any]]:
                     timestamp_sec=ts,
                     fake_score=f_score,
                     deepfake_score=f_res["hf_deepfake_score"] if f_res["hf_deepfake_score"] is not None else f_score,
-                    ai_gen_score=f_res["hf_aigen_score"] if f_res["hf_aigen_score"] is not None else f_score,
+                    ai_gen_score=f_score,
                     ela_score=f_res["ela_anomaly_score"],
                     flagged=f_score >= 0.62,
                 )
@@ -358,66 +328,55 @@ def analyze_video_visuals(file_path: Path) -> Tuple[Signal, Dict[str, Any]]:
             status="unknown",
             score=None,
             confidence=0.0,
-            model="ffmpeg + ViT Ensemble",
+            model=IMAGE_MODEL_ID,
             summary_en="Could not decode video frames for visual inspection.",
             summary_ar="تعذر فك ترميز إطارات الفيديو للفحص البصري.",
             details={},
         )
         return sig, {"visual": {}}
 
-    temporal_flicker = 0.18
-    if len(frame_arrays) >= 3:
-        diffs = [float(np.mean(np.abs(frame_arrays[i + 1] - frame_arrays[i]))) for i in range(len(frame_arrays) - 1)]
-        score_jumps = [
-            abs(frame_scores[i + 1].fake_score - frame_scores[i].fake_score) for i in range(len(frame_scores) - 1)
-        ]
-        diff_cv = float(np.std(diffs) / (np.mean(diffs) + 1e-4))
-        max_jump = max(score_jumps) if score_jumps else 0.0
-        temporal_flicker = round(min(0.95, max(0.10, 0.45 * diff_cv + 1.1 * max_jump)), 4)
-
     raw_scores = [fs.fake_score for fs in frame_scores]
-    p75_frame_score = float(np.percentile(raw_scores, 75))
-    mean_frame_score = float(np.mean(raw_scores))
-    video_visual_score = round(0.50 * p75_frame_score + 0.30 * mean_frame_score + 0.20 * temporal_flicker, 4)
+    mean_frame_score = round(float(np.mean(raw_scores)), 4)
+    p75_frame_score = round(float(np.percentile(raw_scores, 75)), 4)
+    video_visual_score = mean_frame_score
 
     flagged_timestamps = [fs.timestamp_sec for fs in frame_scores if fs.flagged]
 
     if video_visual_score >= 0.65:
         status = "flag"
         summary_en = (
-            f"Video frame analysis flagged manipulation in {len(flagged_timestamps)}/{len(frame_scores)} keyframes "
-            f"(peak={max(raw_scores):.2f}, temporal flicker={temporal_flicker:.2f})."
+            f"Frame scoring averaged {int(video_visual_score * 100)}% fake probability across {len(frame_scores)} evenly-sampled frames."
         )
         summary_ar = (
-            f"رصد فحص إطارات الفيديو علامات تلاعب في {len(flagged_timestamps)} من أصل {len(frame_scores)} إطارًا رئيسيًا."
+            f"بلغ متوسط احتمالية التزييف {int(video_visual_score * 100)}% عبر {len(frame_scores)} إطارات."
         )
     elif video_visual_score <= 0.35:
         status = "ok"
-        summary_en = f"Analyzed {len(frame_scores)} keyframes; temporal motion and frame textures appear consistent."
-        summary_ar = f"تم فحص {len(frame_scores)} إطارات رئيسية؛ بدت الحركة الزمنية وتفاصيل الإطارات متسقة وطبيعية."
+        summary_en = f"Analyzed {len(frame_scores)} evenly-sampled frames; average fake probability is low ({int(video_visual_score * 100)}%)."
+        summary_ar = f"تم فحص {len(frame_scores)} إطارات؛ متوسط احتمالية التزييف منخفض."
     else:
         status = "unknown"
-        summary_en = "Frame-level analysis showed moderate compression or motion artifacts; inconclusive alone."
-        summary_ar = "أظهر فحص الإطارات ضغطًا متوسطًا أو تشوهات حركة غير حاسمة بمفردها."
+        summary_en = "Frame-level analysis showed moderate scores; inconclusive alone."
+        summary_ar = "أظهر فحص الإطارات نتائج متوسطة غير حاسمة بمفردها."
 
     details = {
         "frames_analyzed": len(frame_scores),
         "duration_sec": round(duration, 2),
+        "average_fake_probability": mean_frame_score,
         "video_visual_score": video_visual_score,
-        "mean_frame_score": round(mean_frame_score, 4),
-        "p75_frame_score": round(p75_frame_score, 4),
-        "temporal_inconsistency_score": temporal_flicker,
+        "mean_frame_score": mean_frame_score,
+        "p75_frame_score": p75_frame_score,
         "flagged_timestamps": flagged_timestamps,
         "frame_scores": [fs.model_dump() for fs in frame_scores],
-        "models_used": models_used + ["Temporal Inter-Frame Consistency"],
+        "models_used": models_used,
     }
 
     sig = Signal(
         key="visual",
-        status=status,  # type: ignore[arg-type]
+        status=status,
         score=video_visual_score,
         confidence=round(min(0.95, 0.62 + abs(video_visual_score - 0.5) * 0.65), 3),
-        model=" + ".join(details["models_used"]),
+        model=IMAGE_MODEL_ID,
         summary_en=summary_en,
         summary_ar=summary_ar,
         details=details,

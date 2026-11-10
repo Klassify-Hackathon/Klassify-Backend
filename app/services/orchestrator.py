@@ -22,22 +22,20 @@ TEXT_EXTENSIONS = {".txt", ".md", ".eml", ".msg", ".json"}
 
 SAFE_TEMP_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
 
-# Executable / script headers that must never be processed as media uploads (CWE-434)
 FORBIDDEN_MAGIC_PREFIXES = (
-    b"MZ",                  # Windows PE / EXE / DLL
-    b"\x7fELF",             # Linux ELF binary
-    b"\xfe\xed\xfa\xce",    # macOS Mach-O 32-bit
-    b"\xfe\xed\xfa\xcf",    # macOS Mach-O 64-bit
-    b"\xcf\xfa\xed\xfe",    # macOS Mach-O little-endian
-    b"\xca\xfe\xba\xbe",    # macOS Universal binary / Java class
-    b"#!/",                 # Shell / script shebang
-    b"<?php",               # PHP script
-    b"<script",             # HTML/JS script
+    b"MZ",
+    b"\x7fELF",
+    b"\xfe\xed\xfa\xce",
+    b"\xfe\xed\xfa\xcf",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+    b"#!/",
+    b"<?php",
+    b"<script",
 )
 
 
 def is_forbidden_executable(data: bytes) -> bool:
-    """Rejects executable binaries or active scripts disguised as media files."""
     head = data[:32].lstrip()
     for prefix in FORBIDDEN_MAGIC_PREFIXES:
         if head.startswith(prefix) or data[:16].startswith(prefix):
@@ -46,7 +44,6 @@ def is_forbidden_executable(data: bytes) -> bool:
 
 
 def sanitize_filename(filename: str) -> str:
-    """Strips path components, null bytes, and control characters from user-supplied filenames."""
     base = Path(filename or "upload").name
     cleaned = "".join(ch for ch in base if ch.isprintable() and ch not in {"/", "\\", "\x00"})
     return cleaned[:180] or "upload"
@@ -54,7 +51,7 @@ def sanitize_filename(filename: str) -> str:
 
 def infer_kind(filename: str, mime_type: Optional[str] = None, explicit_kind: Optional[str] = None) -> Kind:
     if explicit_kind in ("video", "image", "audio", "text"):
-        return explicit_kind  # type: ignore[return-value]
+        return explicit_kind
     if explicit_kind == "msg":
         return "text"
 
@@ -77,7 +74,6 @@ def compute_sha256_bytes(data: bytes) -> str:
 
 
 def _secure_wipe_and_unlink(path: Path) -> bool:
-    """Overwrites the first 64KB of a temporary file with zeros before unlinking."""
     try:
         if path.exists():
             size = path.stat().st_size
@@ -102,10 +98,6 @@ def run_file_analysis(
     mime_type: Optional[str] = None,
     explicit_kind: Optional[str] = None,
 ) -> AnalyzeResponse:
-    """
-    Executes the full multimodal forensic & ML detection pipeline on an uploaded file,
-    then immediately wipes and deletes the temporary file from disk (zero-retention privacy guarantee).
-    """
     if is_forbidden_executable(file_bytes):
         raise ValueError("Forbidden executable or script file signature detected.")
 
@@ -158,10 +150,9 @@ def run_file_analysis(
             vis_sig, vis_forensics = analyze_video_visuals(temp_path)
             signals.append(vis_sig)
             forensics.update(vis_forensics)
-
-        if kind in ("audio", "video"):
+        elif kind == "audio":
             voice_sig, audio_forensics = analyze_audio_stream(
-                temp_path, is_video_container=(kind == "video")
+                temp_path, is_video_container=False
             )
             if voice_sig is not None:
                 signals.append(voice_sig)
