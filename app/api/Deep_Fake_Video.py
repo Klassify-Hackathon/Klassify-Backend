@@ -28,6 +28,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 import cv2
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from PIL import Image
+from starlette.concurrency import run_in_threadpool
 
 from app.api import Deep_Fake_model as model_engine
 from app.api.Deep_Fake_model import UnusableMediaError
@@ -81,6 +82,9 @@ def _decode_sampled_frames(
             raise UnusableMediaError(f"Invalid video frame rate ({fps}); the file may be corrupt.")
 
         stride = max(1, round(fps * sample_interval_seconds))
+        frame_limit = settings.max_video_frames
+        if max_frames is not None:
+            frame_limit = min(frame_limit, max_frames)
         sampled: List[Tuple[int, float, Image.Image]] = []
         frame_index = 0
         while True:
@@ -90,7 +94,7 @@ def _decode_sampled_frames(
             if frame_index % stride == 0:
                 frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
                 sampled.append((frame_index, frame_index / fps, Image.fromarray(frame_rgb).convert("RGB")))
-                if max_frames is not None and len(sampled) >= max_frames:
+                if len(sampled) >= frame_limit:
                     break
             frame_index += 1
         if not sampled:
@@ -181,7 +185,8 @@ async def deepfake_video_endpoint(
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded video is empty.")
     try:
-        return analyze_video_bytes(
+        return await run_in_threadpool(
+            analyze_video_bytes,
             video_bytes=data,
             sample_interval_seconds=sample_interval_seconds,
             max_frames=max_frames,

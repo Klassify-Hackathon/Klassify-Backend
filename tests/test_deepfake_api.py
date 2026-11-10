@@ -170,6 +170,16 @@ def test_analyze_video_bytes_max_frames_cap(stub_classifier, tmp_path):
     assert stub_classifier.batches == [1]
 
 
+def test_analyze_video_bytes_enforces_server_frame_cap(stub_classifier, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "max_video_frames", 2)
+    video_path = _build_test_mp4(tmp_path, frames=16, fps=8.0)
+
+    result = analyze_video_bytes(video_path.read_bytes(), sample_interval_seconds=0.1)
+
+    assert result["total_frames"] == 2
+    assert stub_classifier.batches == [2]
+
+
 def test_analyze_video_bytes_real_video(stub_classifier, tmp_path):
     video_path = _build_test_mp4(tmp_path)
     # Force clearly-real scores across every sampled frame
@@ -258,6 +268,20 @@ def test_api_deepfake_video_bad_size_params(stub_classifier, tmp_path):
         data={"max_frames": "0"},
     )
     assert bad_max.status_code == 422
+
+
+def test_api_deepfake_video_clamps_max_frames_to_server_cap(stub_classifier, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "max_video_frames", 2)
+    video_path = _build_test_mp4(tmp_path, frames=16, fps=8.0)
+    res = client.post(
+        "/deepfake_video",
+        files={"file": ("clip.mp4", video_path.read_bytes(), "video/mp4")},
+        data={"sample_interval_seconds": "0.1", "max_frames": "100"},
+    )
+
+    assert res.status_code == 200
+    assert res.json()["total_frames"] == 2
+    assert stub_classifier.batches == [2]
 
 
 def test_api_deepfake_model_unavailable_returns_503(monkeypatch):
