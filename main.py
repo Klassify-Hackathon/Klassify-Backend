@@ -76,7 +76,10 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
         except ValueError:
             return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
 
-    if settings.api_key and request.url.path.startswith(("/api/", "/analyze", "/report", "/samples")):
+    # 2. Optional constant-time API Key authentication for protected endpoints
+    if settings.api_key and request.url.path.startswith(
+        ("/analyze", "/report", "/samples", "/deepfake_img", "/deepfake_video", "/deep_fake_audio")
+    ):
         provided_key = request.headers.get("x-api-key") or ""
         if not provided_key:
             auth_header = request.headers.get("authorization") or ""

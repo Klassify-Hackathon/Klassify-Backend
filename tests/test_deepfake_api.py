@@ -16,6 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+import app.api.Deep_Fake_img as image_api
 import app.api.Deep_Fake_model as model_engine
 from app.api.Deep_Fake_model import ImageTooLargeError, UnusableMediaError
 from app.api.Deep_Fake_img import analyze_image_bytes
@@ -129,6 +130,32 @@ def test_analyze_image_bytes_rejects_oversized_image(monkeypatch, stub_classifie
         analyze_image_bytes(_jpeg_bytes(size=(10, 10)))
 
 
+def test_load_image_checks_dimensions_before_decoding(monkeypatch):
+    class ImageStub:
+        width = 10
+        height = 10
+
+        def load(self):
+            pytest.fail("oversized image should be rejected before decoding")
+
+    monkeypatch.setattr(settings, "max_image_pixels", 4)
+    monkeypatch.setattr(image_api.Image, "open", lambda _: ImageStub())
+
+    with pytest.raises(ImageTooLargeError, match="4 pixel limit"):
+        image_api._load_image(b"image-bytes")
+
+
+def test_load_image_maps_decompression_bomb_to_too_large(monkeypatch):
+    monkeypatch.setattr(
+        image_api.Image,
+        "open",
+        lambda _: (_ for _ in ()).throw(Image.DecompressionBombError("too large")),
+    )
+
+    with pytest.raises(ImageTooLargeError, match="pixel limit"):
+        image_api._load_image(b"image-bytes")
+
+
 def test_verdict_threshold_mapping(monkeypatch, stub_classifier):
     # mean fake 0.41 -> between ok (0.25) and fake (0.75) thresholds -> unsure
     monkeypatch.setattr(stub_classifier, "fake_scores", [0.41])
@@ -230,6 +257,18 @@ def test_api_deepfake_image_ok(stub_classifier):
     assert body["privacy"]["zero_retention"] is True
 
 
+def test_deepfake_routes_publish_response_schemas():
+    schemas = app.openapi()["components"]["schemas"]
+    assert app.openapi()["paths"]["/deepfake_img"]["post"]["responses"]["200"]["content"][
+        "application/json"
+    ]["schema"]["$ref"].endswith("/DeepfakeImageResponse")
+    assert app.openapi()["paths"]["/deepfake_video"]["post"]["responses"]["200"]["content"][
+        "application/json"
+    ]["schema"]["$ref"].endswith("/DeepfakeVideoResponse")
+    assert "DeepfakeImageResponse" in schemas
+    assert "DeepfakeVideoResponse" in schemas
+
+
 def test_api_deepfake_image_rejects_empty_and_garbage(stub_classifier):
     empty = client.post("/deepfake_img", files={"file": ("empty.jpg", b"", "image/jpeg")})
     assert empty.status_code == 400
@@ -261,6 +300,13 @@ def test_api_deepfake_video_bad_size_params(stub_classifier, tmp_path):
         data={"sample_interval_seconds": "0"},
     )
     assert bad_interval.status_code == 422
+
+    non_finite_interval = client.post(
+        "/deepfake_video",
+        files={"file": ("clip.mp4", video_path.read_bytes(), "video/mp4")},
+        data={"sample_interval_seconds": "nan"},
+    )
+    assert non_finite_interval.status_code == 422
 
     bad_max = client.post(
         "/deepfake_video",

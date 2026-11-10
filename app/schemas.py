@@ -173,3 +173,33 @@ class DeepfakeVideoResponse(BaseModel):
     compute_device: str
     processing_time_ms: float
     privacy: PrivacyAttestation
+
+
+class DeepfakeSegment(BaseModel):
+    segment_index: int
+    start_seconds: float
+    prediction: Literal["AIVoice", "HumanVoice"]
+    ai_probability: float = Field(..., ge=0.0, le=1.0)
+    confidence: float = Field(..., ge=0.0, le=1.0)
+
+
+class DeepfakeAudioResponse(BaseModel):
+    """
+    Response for POST /deep_fake_audio — chunked classification with the
+    AudioModeTest model. The simple yes/no answer is `is_real_voice`:
+    mean AI probability <= 0.50 means real (true); above that, fake (false).
+    """
+    prediction: Literal["Fake", "Real"]
+    is_real_voice: bool
+    mean_ai_probability: float = Field(..., ge=0.0, le=1.0)
+    max_ai_probability: float = Field(..., ge=0.0, le=1.0)
+    ai_segments: int = Field(..., ge=0)
+    human_segments: int = Field(..., ge=0)
+    total_segments: int = Field(..., ge=1)
+    duration_seconds: float
+    segment_seconds: float
+    segments: List[DeepfakeSegment]
+    model: str
+    compute_device: str
+    processing_time_ms: float
+    privacy: PrivacyAttestation

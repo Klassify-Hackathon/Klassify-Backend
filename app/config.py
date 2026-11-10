@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     hf_deepfake_image_model: str = IMAGE_MODEL_ID
     hf_audio_deepfake_model: str = AUDIO_MODEL_ID
     hf_text_ai_model: str = "openai-community/roberta-base-openai-detector"
+    # Model for the dedicated /deep_fake_audio section (AudioModeTest.ipynb): HumanVoice vs AIVoice.
+    # Note: this is separate from hf_audio_deepfake_model, which powers the main /analyze pipeline.
+    hf_deepfake_audio_section_model: str = "Hemgg/Deepfake-audio-detection"
 
     weight_video_visual: float = 0.45
     weight_frames_visual: float = 0.30

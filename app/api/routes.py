@@ -1,11 +1,14 @@
+import logging
 import shutil
 from typing import List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from starlette.concurrency import run_in_threadpool
 from app.config import settings
 from app.detectors.model_registry import registry
 from app.schemas import (
     AnalyzeResponse,
+    DeepfakeAudioResponse,
     ReportRequest,
     ReportResponse,
     SampleItem,
@@ -15,7 +18,17 @@ from app.services.orchestrator import is_forbidden_executable, run_file_analysis
 from app.services.reporting import create_authority_report
 from app.services.samples import SAMPLES_CATALOG, run_sample_analysis
 
+from app.api.Deep_Fake_Audio import (
+    DEFAULT_MAX_AUDIO_SECONDS,
+    DEFAULT_SEGMENT_SECONDS,
+    ModelUnavailableError,
+    UnusableAudioError,
+    analyze_audio_bytes,
+    validate_audio_parameters,
+)
+
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 CHUNK_SIZE = 64 * 1024
 
@@ -82,12 +95,11 @@ async def root():
         "name": settings.app_name,
         "version": settings.version,
         "endpoints": {
-            "image": "POST /api/image",
-            "video": "POST /api/video",
-            "audio": "POST /api/audio",
-            "analyze": "POST /analyze",
-            "analyze_text": "POST /analyze/text",
-            "samples": "GET /samples",
+            "analyze_multimodal": "POST /analyze (multipart/form-data: file or text)",
+            "analyze_text": "POST /analyze/text (application/json: { text, sender, lang })",
+            "samples_list": "GET /samples",
+            "sample_analyze": "POST /samples/{sample_id}/analyze",
+            "deepfake_audio": "POST /deep_fake_audio (multipart/form-data: file = wav/mp3/m4a)",
             "report": "POST /report",
             "models": "GET /models",
             "health": "GET /health",
@@ -172,3 +184,40 @@ async def report_endpoint(payload: ReportRequest):
     if not payload.consent_granted:
         raise HTTPException(status_code=400, detail="User consent is required to prepare an authority report.")
     return create_authority_report(payload)
+
+
+@router.post("/deep_fake_audio", response_model=DeepfakeAudioResponse, tags=["deepfake_audio"])
+async def deep_fake_audio_endpoint(
+    file: UploadFile = File(...),
+    segment_seconds: float = Form(default=DEFAULT_SEGMENT_SECONDS),
+    max_audio_seconds: float = Form(default=DEFAULT_MAX_AUDIO_SECONDS),
+):
+    """
+    Deepfake voice detection (AudioModeTest model): HumanVoice vs AIVoice.
+    Simple yes/no answer: mean AI probability <= 50% -> real voice, else fake.
+    """
+    try:
+        validate_audio_parameters(segment_seconds, max_audio_seconds)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    data = await _read_upload_bounded(file, max_bytes=settings.max_upload_mb * 1024 * 1024)
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded audio is empty.")
+    try:
+        return await run_in_threadpool(
+            analyze_audio_bytes,
+            audio_bytes=data,
+            segment_seconds=segment_seconds,
+            max_audio_seconds=max_audio_seconds,
+        )
+    except UnusableAudioError as exc:
+        raise HTTPException(status_code=415, detail=str(exc))
+    except ModelUnavailableError:
+        raise HTTPException(
+            status_code=503,
+            detail="Deepfake audio model is unavailable; download model weights and retry (see scripts/download_models.py).",
+        )
+    except RuntimeError as exc:
+        logger.exception("Unexpected runtime error during deepfake audio inference.")
+        raise HTTPException(status_code=500, detail="Deepfake audio analysis failed.") from exc
