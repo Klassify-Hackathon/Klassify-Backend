@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 from main import app
+from app.config import settings
 from app.services.orchestrator import sanitize_filename
 from app.services.samples import (
     _build_authentic_camera_image,
@@ -26,13 +27,50 @@ def test_health_and_models():
     assert m_body["trust_remote_code"] is False
 
 
-def test_security_headers_present():
-    res = client.get("/health")
+def test_security_headers_and_cors():
+    res = client.get("/health", headers={"Origin": "http://192.168.1.45:8081"})
     assert res.headers.get("X-Content-Type-Options") == "nosniff"
     assert res.headers.get("X-Frame-Options") == "DENY"
     assert res.headers.get("Referrer-Policy") == "no-referrer"
     assert res.headers.get("Cache-Control") == "no-store"
+    assert "max-age=" in res.headers.get("Strict-Transport-Security", "")
+    assert "default-src 'none'" in res.headers.get("Content-Security-Policy", "")
     assert "camera=()" in res.headers.get("Permissions-Policy", "")
+    assert res.headers.get("access-control-allow-origin") == "http://192.168.1.45:8081"
+
+
+def test_forbidden_executable_magic_bytes_rejected():
+    # Disguised ELF binary
+    elf_res = client.post(
+        "/analyze",
+        files={"file": ("photo.jpg", b"\x7fELF\x02\x01\x01\x00fake-binary-payload", "image/jpeg")},
+        data={"kind": "image"},
+    )
+    assert elf_res.status_code == 415
+
+    # Disguised shell script
+    sh_res = client.post(
+        "/analyze",
+        files={"file": ("voice.wav", b"#!/bin/sh\nrm -rf /\n", "audio/wav")},
+        data={"kind": "audio"},
+    )
+    assert sh_res.status_code == 415
+
+
+def test_optional_api_key_authentication(monkeypatch):
+    monkeypatch.setattr(settings, "api_key", "super-secret-hackathon-key")
+
+    # Unauthenticated request to /analyze/text is rejected with 401
+    unauth = client.post("/analyze/text", json={"text": "Hello world test message"})
+    assert unauth.status_code == 401
+
+    # Request with valid X-API-Key succeeds
+    auth_ok = client.post(
+        "/analyze/text",
+        json={"text": "Hey! Are we still meeting at 7pm for dinner?"},
+        headers={"X-API-Key": "super-secret-hackathon-key"},
+    )
+    assert auth_ok.status_code == 200
 
 
 def test_path_traversal_and_unsafe_extension_sanitization():
@@ -65,7 +103,6 @@ def test_corrupt_image_graceful_handling():
 
 
 def test_report_input_validation():
-    # Rejects non-hex SHA256 injection attempt
     bad_res = client.post(
         "/report",
         json={
@@ -77,7 +114,6 @@ def test_report_input_validation():
     )
     assert bad_res.status_code == 422
 
-    # Rejects missing consent
     no_consent = client.post(
         "/report",
         json={

@@ -22,6 +22,28 @@ TEXT_EXTENSIONS = {".txt", ".md", ".eml", ".msg", ".json"}
 
 SAFE_TEMP_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
 
+# Executable / script headers that must never be processed as media uploads (CWE-434)
+FORBIDDEN_MAGIC_PREFIXES = (
+    b"MZ",                  # Windows PE / EXE / DLL
+    b"\x7fELF",             # Linux ELF binary
+    b"\xfe\xed\xfa\xce",    # macOS Mach-O 32-bit
+    b"\xfe\xed\xfa\xcf",    # macOS Mach-O 64-bit
+    b"\xcf\xfa\xed\xfe",    # macOS Mach-O little-endian
+    b"\xca\xfe\xba\xbe",    # macOS Universal binary / Java class
+    b"#!/",                 # Shell / script shebang
+    b"<?php",               # PHP script
+    b"<script",             # HTML/JS script
+)
+
+
+def is_forbidden_executable(data: bytes) -> bool:
+    """Rejects executable binaries or active scripts disguised as media files."""
+    head = data[:32].lstrip()
+    for prefix in FORBIDDEN_MAGIC_PREFIXES:
+        if head.startswith(prefix) or data[:16].startswith(prefix):
+            return True
+    return False
+
 
 def sanitize_filename(filename: str) -> str:
     """Strips path components, null bytes, and control characters from user-supplied filenames."""
@@ -54,6 +76,26 @@ def compute_sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _secure_wipe_and_unlink(path: Path) -> bool:
+    """Overwrites the first 64KB of a temporary file with zeros before unlinking."""
+    try:
+        if path.exists():
+            size = path.stat().st_size
+            if size > 0:
+                with path.open("r+b") as f:
+                    f.write(b"\x00" * min(size, 65536))
+                    f.flush()
+            path.unlink()
+        return not path.exists()
+    except Exception:
+        try:
+            if path.exists():
+                path.unlink()
+        except Exception:
+            pass
+        return not path.exists()
+
+
 def run_file_analysis(
     file_bytes: bytes,
     filename: str,
@@ -62,8 +104,11 @@ def run_file_analysis(
 ) -> AnalyzeResponse:
     """
     Executes the full multimodal forensic & ML detection pipeline on an uploaded file,
-    then immediately deletes the temporary file from disk (zero-retention privacy guarantee).
+    then immediately wipes and deletes the temporary file from disk (zero-retention privacy guarantee).
     """
+    if is_forbidden_executable(file_bytes):
+        raise ValueError("Forbidden executable or script file signature detected.")
+
     t0 = time.perf_counter()
     safe_name = sanitize_filename(filename)
     sha256_hash = compute_sha256_bytes(file_bytes)
@@ -74,7 +119,6 @@ def run_file_analysis(
         return run_text_analysis(text_content, sender=safe_name)
 
     raw_ext = Path(safe_name).suffix.lower()
-    # Strictly whitelist allowed temporary file extensions (blocks .m3u8, .concat, etc.)
     if raw_ext in SAFE_TEMP_EXTENSIONS:
         suffix = raw_ext
     else:
@@ -124,12 +168,7 @@ def run_file_analysis(
             forensics.update(audio_forensics)
 
     finally:
-        try:
-            if temp_path.exists():
-                temp_path.unlink()
-            file_deleted = not temp_path.exists()
-        except Exception:
-            file_deleted = False
+        file_deleted = _secure_wipe_and_unlink(temp_path)
 
     verdict, fusion_breakdown = fuse_signals(kind=kind, signals=signals, c2pa=c2pa_res)
     explanations = build_explanations(kind=kind, verdict=verdict, signals=signals, fusion=fusion_breakdown)

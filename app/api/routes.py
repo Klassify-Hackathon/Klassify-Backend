@@ -11,7 +11,7 @@ from app.schemas import (
     SampleItem,
     TextAnalyzeRequest,
 )
-from app.services.orchestrator import run_file_analysis, run_text_analysis
+from app.services.orchestrator import is_forbidden_executable, run_file_analysis, run_text_analysis
 from app.services.reporting import create_authority_report
 from app.services.samples import SAMPLES_CATALOG, run_sample_analysis
 
@@ -22,15 +22,23 @@ CHUNK_SIZE = 64 * 1024  # 64 KB streaming chunks
 
 async def _read_upload_bounded(file: UploadFile, max_bytes: int) -> bytes:
     """
-    Reads an UploadFile in 64KB chunks and aborts immediately with HTTP 413
-    if the payload exceeds `max_bytes`, preventing memory exhaustion DoS (OWASP API4).
+    Reads an UploadFile in 64KB chunks, checks magic bytes on the first chunk,
+    and aborts immediately with HTTP 413 if the payload exceeds `max_bytes`.
     """
     chunks: List[bytes] = []
     total = 0
+    first_chunk = True
     while True:
         chunk = await file.read(CHUNK_SIZE)
         if not chunk:
             break
+        if first_chunk:
+            first_chunk = False
+            if is_forbidden_executable(chunk):
+                raise HTTPException(
+                    status_code=415,
+                    detail="Unsupported or executable file signature rejected.",
+                )
         total += len(chunk)
         if total > max_bytes:
             raise HTTPException(
@@ -104,12 +112,15 @@ async def analyze_endpoint(
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
-    return run_file_analysis(
-        file_bytes=data,
-        filename=file.filename or "upload.bin",
-        mime_type=file.content_type,
-        explicit_kind=kind,
-    )
+    try:
+        return run_file_analysis(
+            file_bytes=data,
+            filename=file.filename or "upload.bin",
+            mime_type=file.content_type,
+            explicit_kind=kind,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=415, detail=str(exc))
 
 
 @router.post("/analyze/text", response_model=AnalyzeResponse)

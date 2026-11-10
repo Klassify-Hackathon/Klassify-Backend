@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from typing import Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,9 +13,18 @@ class Settings(BaseSettings):
 
     app_name: str = "KLASSIFY Multimodal Deepfake & AI Forensics API"
     version: str = "2.0.0"
+    environment: str = "development"  # "development" or "production"
     host: str = "0.0.0.0"
     port: int = 8000
-    cors_origins: str = "*"
+
+    # Explicit local & LAN origins by default instead of blind wildcard '*'
+    cors_origins: str = "http://localhost:8081,http://localhost:19006,http://localhost:8000,http://127.0.0.1:8081"
+    allow_lan_cors_regex: str = (
+        r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$"
+    )
+
+    # Optional API key for production deployments (verified in constant time via hmac.compare_digest)
+    api_key: Optional[str] = None
 
     # Compute device ("auto", "mps", "cuda", "cpu")
     device: str = "auto"
@@ -44,6 +54,7 @@ class Settings(BaseSettings):
     max_upload_mb: int = 50
     max_image_pixels: int = 25_000_000
     rate_limit_per_minute: int = 120
+    max_tracked_ips: int = 4096
     temp_dir: Path = Path("/tmp/klassify_uploads")
 
 

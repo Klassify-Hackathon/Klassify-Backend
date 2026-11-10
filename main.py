@@ -1,5 +1,6 @@
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
+import hmac
 import logging
 import socket
 import threading
@@ -47,6 +48,8 @@ async def lifespan(app: FastAPI):
     logger.info("Shutting down KLASSIFY Backend.")
 
 
+is_prod = settings.environment.lower() == "production"
+
 app = FastAPI(
     title=settings.app_name,
     version=settings.version,
@@ -56,12 +59,14 @@ app = FastAPI(
         "Combines C2PA Content Credentials, Local Hugging Face Models, Signal Forensics, "
         "and Weighted Log-Odds Fusion."
     ),
+    docs_url=None if is_prod else "/docs",
+    redoc_url=None if is_prod else "/redoc",
     lifespan=lifespan,
 )
 
-# Sliding-window per-IP rate limiter state
+# Bounded sliding-window per-IP rate limiter state
 _rate_lock = threading.Lock()
-_request_Windows: Dict[str, Deque[float]] = defaultdict(deque)
+_request_windows: Dict[str, Deque[float]] = defaultdict(deque)
 
 
 @app.middleware("http")
@@ -79,13 +84,35 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
         except ValueError:
             return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
 
-    # 2. Sliding-window rate limit per client IP
+    # 2. Optional constant-time API Key authentication for protected endpoints
+    if settings.api_key and request.url.path.startswith(("/analyze", "/report", "/samples")):
+        provided_key = request.headers.get("x-api-key") or ""
+        if not provided_key:
+            auth_header = request.headers.get("authorization") or ""
+            if auth_header.lower().startswith("bearer "):
+                provided_key = auth_header[7:].strip()
+        if not hmac.compare_digest(provided_key.encode("utf-8"), settings.api_key.encode("utf-8")):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Unauthorized: valid API key required."},
+            )
+
+    # 3. Bounded sliding-window rate limit per client IP
     client_ip = request.client.host if request.client else "local"
     now = time.monotonic()
     limit = settings.rate_limit_per_minute
     if limit > 0:
         with _rate_lock:
-            q = _request_Windows[client_ip]
+            # Evict stale buckets if IP table reaches max capacity (prevents memory exhaustion via IP spoofing)
+            if client_ip not in _request_windows and len(_request_windows) >= settings.max_tracked_ips:
+                stale_ips = [ip for ip, dq in _request_windows.items() if not dq or (now - dq[-1] > 60.0)]
+                for ip in stale_ips:
+                    _request_windows.pop(ip, None)
+                if len(_request_windows) >= settings.max_tracked_ips:
+                    oldest_ip = next(iter(_request_windows))
+                    _request_windows.pop(oldest_ip, None)
+
+            q = _request_windows[client_ip]
             while q and now - q[0] > 60.0:
                 q.popleft()
             if len(q) >= limit:
@@ -98,23 +125,27 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
 
     response = await call_next(request)
 
-    # 3. OWASP API Security Headers
+    # 4. OWASP API Security Headers
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Cache-Control"] = "no-store"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+    if not request.url.path.startswith(("/docs", "/redoc", "/openapi.json")):
+        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
     return response
 
 
 origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
-wildcard_cors = not origins or "*" in origins
+wildcard_cors = "*" in origins
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"] if wildcard_cors else origins,
+    allow_origin_regex=None if wildcard_cors else settings.allow_lan_cors_regex,
     allow_credentials=not wildcard_cors,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "Accept"],
+    allow_headers=["Content-Type", "Authorization", "X-API-Key", "Accept"],
 )
 
 app.include_router(router)
@@ -125,5 +156,5 @@ if __name__ == "__main__":
         "main:app",
         host=settings.host,
         port=settings.port,
-        reload=True,
+        reload=not is_prod,
     )
