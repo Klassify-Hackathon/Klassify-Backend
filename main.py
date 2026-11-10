@@ -12,6 +12,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.Deep_Fake_img import router as deepfake_img_router
+from app.api.Deep_Fake_Video import router as deepfake_video_router
 from app.api.routes import router
 from app.config import AUDIO_MODEL_ID, IMAGE_MODEL_ID, settings
 from app.detectors.model_registry import registry
@@ -135,6 +137,8 @@ app.add_middleware(
 )
 
 app.include_router(router)
+app.include_router(deepfake_img_router)
+app.include_router(deepfake_video_router)
 
 
 if __name__ == "__main__":

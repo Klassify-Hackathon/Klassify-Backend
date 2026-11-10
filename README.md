@@ -91,6 +91,8 @@ When the server starts, it logs your **Expo Go LAN URL** (e.g. `http://192.168.1
 | `GET` | `/samples` | Lists 8 built-in interactive demo scenarios across Video, Image, Audio, and Message (EN/AR). |
 | `POST` | `/samples/{id}/analyze` | Runs the live detection pipeline on a built-in sample in 1 tap. |
 | `POST` | `/report` | Generates a forensic incident report (`KLS-UAE-...`) with SHA-256 evidence hash & UAE authority contacts. |
+| `POST` | `/deepfake_img` | **Deepfake image section** — direct **Deepfake vs Real** classification from the MLTest model (`dima806/deepfake_vs_real_image_detection`). Returns `{ prediction, confidence, fake_probability, verdict, privacy }`. |
+| `POST` | `/deepfake_video` | **Deepfake video section** — splits an uploaded video into sampled frame chunks (1 frame/sec by default), classifies each chunk with the same model, aggregates into `{ prediction, mean_fake_probability, max_fake_probability, frames[], verdict }`. Accepts `sample_interval_seconds` and `max_frames` form fields. |
 | `GET` | `/models` | Shows Apple Silicon MPS / CUDA / CPU status and loaded Hugging Face models. |
 | `GET` | `/health` | Health and readiness check. |
 

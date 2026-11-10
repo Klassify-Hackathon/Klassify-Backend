@@ -129,3 +129,47 @@ class SampleItem(BaseModel):
     kind: Kind
     expected_verdict: Verdict
     badge: str
+
+
+class DeepfakeImageResponse(BaseModel):
+    """
+    Response for POST /deepfake/image — direct classification from the
+    MLTest.ipynb deepfake-vs-real image model.
+    """
+    prediction: Literal["Fake", "Real"]
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    fake_probability: float = Field(..., ge=0.0, le=1.0)
+    verdict: Verdict
+    model: str
+    compute_device: str
+    processing_time_ms: float
+    privacy: PrivacyAttestation
+
+
+class FramePrediction(BaseModel):
+    frame_index: int
+    timestamp_seconds: float
+    prediction: Literal["Fake", "Real"]
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    fake_probability: float = Field(..., ge=0.0, le=1.0)
+
+
+class DeepfakeVideoResponse(BaseModel):
+    """
+    Response for POST /deepfake/video — per-frame chunk scores plus a single
+    aggregated verdict (mean fake probability across sampled frames).
+    """
+    prediction: Literal["Fake", "Real"]
+    verdict: Verdict
+    mean_fake_probability: float = Field(..., ge=0.0, le=1.0)
+    max_fake_probability: float = Field(..., ge=0.0, le=1.0)
+    fake_frames: int = Field(..., ge=0)
+    real_frames: int = Field(..., ge=0)
+    total_frames: int = Field(..., ge=1)
+    video_fps: float
+    sample_interval_seconds: float
+    frames: List[FramePrediction]
+    model: str
+    compute_device: str
+    processing_time_ms: float
+    privacy: PrivacyAttestation
