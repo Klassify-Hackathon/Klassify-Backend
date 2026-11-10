@@ -35,20 +35,6 @@ def fuse_signals(
     signals: List[Signal],
     c2pa: C2PAResult,
 ) -> Tuple[Verdict, FusionBreakdown]:
-    """
-    Implements the exact KLASSIFY Weighted Log-Odds Fusion & Rule Engine:
-      l_i = ln(p_i / (1 - p_i))          clipped to [0.02, 0.98]
-      S   = Σ w_i * l_i                  renormalized across active signals
-      P   = 1 / (1 + e^-S)
-
-    Rules:
-      - Valid "AI-generated" C2PA Content Credential overrides P >= 0.92 (verdict = 'fake')
-      - Valid hardware camera / newsroom C2PA credential lowers log-odds
-      - Missing metadata changes nothing (status='unknown' excluded from weighted sum)
-      - P >= 0.75 -> 'fake'
-      - P <= 0.25 and at least two signals agree (or all active signals <= 0.30) -> 'ok'
-      - Otherwise, or if active core signals differ by > 0.40 -> 'unsure'
-    """
     base_weights: Dict[str, float] = {
         "visual": settings.weight_video_visual if kind == "video" else 0.75,
         "voice": settings.weight_audio_voice if kind == "video" else 0.80,
@@ -57,7 +43,6 @@ def fuse_signals(
         "scam": settings.weight_text_scam,
     }
 
-    # Filter signals that actually produced a score (missing metadata changes nothing!)
     scored_signals: List[Tuple[Signal, float]] = []
     for sig in signals:
         if sig.score is not None and sig.status != "unknown":
@@ -72,20 +57,19 @@ def fuse_signals(
         for sig, w in scored_signals:
             norm_w = w / total_w
             normalized_weights[sig.key] = round(norm_w, 3)
-            s_val += norm_w * log_odds(sig.score)  # type: ignore[arg-type]
+            s_val += norm_w * log_odds(float(sig.score))
         p_final = sigmoid(s_val)
     else:
         s_val = 0.0
         p_final = 0.50
 
-    # Check spread / disagreement across non-metadata primary signals
     primary_scores = [
-        sig.score for sig, _ in scored_signals if sig.key != "meta" and sig.score is not None
+        float(sig.score) for sig, _ in scored_signals if sig.key != "meta" and sig.score is not None
     ]
     if len(primary_scores) >= 2:
         spread = max(primary_scores) - min(primary_scores)
     elif len(scored_signals) >= 2:
-        all_scores = [sig.score for sig, _ in scored_signals if sig.score is not None]
+        all_scores = [float(sig.score) for sig, _ in scored_signals if sig.score is not None]
         spread = max(all_scores) - min(all_scores)
     else:
         spread = 0.0
@@ -93,7 +77,6 @@ def fuse_signals(
     disagreement_triggered = spread > settings.disagreement_delta
     c2pa_override: Optional[str] = None
 
-    # Rule 1: C2PA Content Credential overrides
     if c2pa.present and c2pa.valid:
         if c2pa.is_ai_generated is True:
             p_final = max(p_final, 0.95)
@@ -101,12 +84,10 @@ def fuse_signals(
             c2pa_override = f"Verified C2PA AI Content Credential ({c2pa.generator_tool or c2pa.issuer or 'AI Generator'})"
             disagreement_triggered = False
         elif c2pa.trusted_capture:
-            # Valid camera or newsroom credential lowers suspicion
             s_val -= 1.25
             p_final = sigmoid(s_val)
             c2pa_override = f"Verified C2PA Authentic Capture Credential ({c2pa.issuer or 'Trusted Hardware/Publisher'})"
 
-    # Rule 2: Explicit metadata AI watermark / generator tag override
     meta_sig = next((s for s in signals if s.key == "meta"), None)
     if meta_sig and meta_sig.status == "flag" and (meta_sig.score or 0.0) >= 0.90:
         p_final = max(p_final, 0.88)
@@ -115,21 +96,18 @@ def fuse_signals(
             c2pa_override = "Embedded AI Generator signature detected in file container/metadata"
         disagreement_triggered = False
 
-    # Rule 3: High scam risk in text messages always flags 'fake'
     scam_sig = next((s for s in signals if s.key == "scam"), None)
     if scam_sig and scam_sig.status == "flag" and (scam_sig.score or 0.0) >= 0.80:
         p_final = max(p_final, 0.86)
         s_val = log_odds(p_final)
         disagreement_triggered = False
 
-    # Determine Verdict
     ok_signals_count = sum(1 for s in signals if s.status == "ok")
     flag_signals_count = sum(1 for s in signals if s.status == "flag")
 
     if p_final >= settings.fake_threshold and not disagreement_triggered:
         verdict: Verdict = "fake"
     elif p_final >= 0.82:
-        # Very strong fake evidence overrides mild disagreement
         verdict = "fake"
     elif disagreement_triggered:
         verdict = "unsure"
@@ -138,8 +116,7 @@ def fuse_signals(
     else:
         verdict = "unsure"
 
-    # Calibrate user-facing confidence (never 100% — capped at 98% per Klassify ethics rules)
-    dist_from_center = abs(p_final - 0.5) * 2.0  # [0, 1]
+    dist_from_center = abs(p_final - 0.5) * 2.0
     confidence_pct = int(round(55 + 43 * dist_from_center))
     if verdict == "unsure":
         confidence_pct = min(confidence_pct, 68)
@@ -270,4 +247,3 @@ def build_explanations(
         )
 
     return Explanations(en=en_exp, ar=ar_exp)
-

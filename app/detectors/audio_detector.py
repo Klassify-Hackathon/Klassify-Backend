@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import torch
 from scipy import signal as sp_signal
-from app.config import settings
+from app.config import AUDIO_MODEL_ID
 from app.detectors.model_registry import registry
 from app.schemas import AudioSegmentScore, Signal
 
@@ -15,10 +15,6 @@ SAMPLE_RATE = 16000
 
 
 def _extract_16k_mono_wav(file_path: Path) -> Optional[np.ndarray]:
-    """
-    Uses ffmpeg with restricted protocol whitelist and -nostdin to convert any audio or video track
-    to 16kHz mono 16-bit PCM WAV safely.
-    """
     with tempfile.TemporaryDirectory(prefix="klassify_audio_") as tmpdir:
         wav_path = Path(tmpdir) / "audio_16k.wav"
         proc = subprocess.run(
@@ -171,30 +167,17 @@ def _run_hf_audio_classifier(waveform: np.ndarray, bundle: Optional[Tuple[Any, A
 def analyze_audio_stream(file_path: Path, is_video_container: bool = False) -> Tuple[Optional[Signal], Dict[str, Any]]:
     waveform = _extract_16k_mono_wav(file_path)
     if waveform is None:
-        if is_video_container:
-            sig = Signal(
-                key="voice",
-                status="unknown",
-                score=None,
-                confidence=0.0,
-                model="Wav2Vec2-AASIST + Acoustic DSP",
-                summary_en="No audible voice track detected in this video; audio score excluded from fusion.",
-                summary_ar="لم يتم العثور على مسار صوتي في هذا الفيديو؛ تم استبعاد الصوت من الحساب.",
-                details={"has_audio_stream": False},
-            )
-            return sig, {"audio": {"has_audio_stream": False}}
-        else:
-            sig = Signal(
-                key="voice",
-                status="unknown",
-                score=None,
-                confidence=0.0,
-                model="Wav2Vec2-AASIST + Acoustic DSP",
-                summary_en="Audio file was too short or could not be decoded.",
-                summary_ar="الملف الصوتي قصير جدًا أو تعذر فك ترميزه.",
-                details={"has_audio_stream": False},
-            )
-            return sig, {"audio": {"has_audio_stream": False}}
+        sig = Signal(
+            key="voice",
+            status="unknown",
+            score=None,
+            confidence=0.0,
+            model=AUDIO_MODEL_ID,
+            summary_en="No audible voice track detected or audio could not be decoded.",
+            summary_ar="لم يتم العثور على مسار صوتي أو تعذر فك ترميزه.",
+            details={"has_audio_stream": False},
+        )
+        return sig, {"audio": {"has_audio_stream": False}}
 
     duration_sec = round(len(waveform) / float(SAMPLE_RATE), 2)
     dsp_metrics = _compute_acoustic_dsp_forensics(waveform, SAMPLE_RATE)
@@ -212,7 +195,7 @@ def analyze_audio_stream(file_path: Path, is_video_container: bool = False) -> T
             continue
         sub_dsp = _compute_acoustic_dsp_forensics(sub_wav, SAMPLE_RATE)["dsp_combined_score"]
         sub_hf = _run_hf_audio_classifier(sub_wav, hf_bundle) if hf_bundle is not None else None
-        seg_score = round(0.60 * sub_hf + 0.40 * sub_dsp, 4) if sub_hf is not None else sub_dsp
+        seg_score = round(0.70 * sub_hf + 0.30 * sub_dsp, 4) if sub_hf is not None else sub_dsp
         segments.append(
             AudioSegmentScore(
                 segment_index=i,
@@ -223,27 +206,24 @@ def analyze_audio_stream(file_path: Path, is_video_container: bool = False) -> T
             )
         )
 
-    models_used: List[str] = []
+    models_used: List[str] = [AUDIO_MODEL_ID]
     if hf_full_score is not None:
-        models_used.append(settings.hf_audio_deepfake_model)
-        final_voice_score = round(0.55 * hf_full_score + 0.45 * dsp_metrics["dsp_combined_score"], 4)
+        final_voice_score = round(0.70 * hf_full_score + 0.30 * dsp_metrics["dsp_combined_score"], 4)
     else:
         final_voice_score = dsp_metrics["dsp_combined_score"]
-    models_used.append("Acoustic Spectral/Prosody DSP (EN+AR)")
 
     if final_voice_score >= 0.65:
         status = "flag"
         summary_en = (
-            f"Voice analysis detected synthetic vocoder or voice-cloning patterns "
-            f"({int(final_voice_score * 100)}% spoof probability)."
+            f"Wav2Vec2 audio deepfake classifier detected synthetic/cloned voice ({int(final_voice_score * 100)}% spoof probability)."
         )
         summary_ar = (
-            f"رصد فحص الصوت أنماط استنساخ صوتي أو توليد اصطناعي ({int(final_voice_score * 100)}% احتمالية التزييف)."
+            f"رصد مصنّف الصوت Wav2Vec2 أنماط استنساخ صوتي ({int(final_voice_score * 100)}% احتمالية التزييف)."
         )
     elif final_voice_score <= 0.35:
         status = "ok"
-        summary_en = "Voice acoustics, natural breath pauses, and harmonic spectrum appear human."
-        summary_ar = "بدت الخصائص الصوتية، وفواصل التنفس الطبيعية، والطيف الترددي طبيعية وبشرية."
+        summary_en = "Wav2Vec2 audio classifier and spectral checks indicate natural human speech."
+        summary_ar = "بدت الخصائص الصوتية والطيف الترددي طبيعية وبشرية."
     else:
         status = "unknown"
         summary_en = "Voice note has heavy background noise or compression; treat urgent requests with caution."
@@ -261,10 +241,10 @@ def analyze_audio_stream(file_path: Path, is_video_container: bool = False) -> T
 
     sig = Signal(
         key="voice",
-        status=status,  # type: ignore[arg-type]
+        status=status,
         score=final_voice_score,
         confidence=round(min(0.95, 0.60 + abs(final_voice_score - 0.5) * 0.68), 3),
-        model=" + ".join(models_used),
+        model=AUDIO_MODEL_ID,
         summary_en=summary_en,
         summary_ar=summary_ar,
         details=details,

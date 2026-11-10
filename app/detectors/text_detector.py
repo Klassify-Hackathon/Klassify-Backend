@@ -1,4 +1,3 @@
-import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -8,7 +7,6 @@ from app.config import settings
 from app.detectors.model_registry import registry
 from app.schemas import Signal
 
-# Common AI-generated boilerplate & formal LLM transition phrases (English & Arabic)
 AI_PHRASE_PATTERNS_EN = [
     r"\bdelve into\b",
     r"\bit is important to note\b",
@@ -39,23 +37,19 @@ AI_PHRASE_PATTERNS_AR = [
     r"تجنباً لإيقاف الخدمة",
 ]
 
-# Scam / Impersonation / Urgency patterns (English & Arabic, UAE-aware)
 SCAM_PATTERNS: List[Tuple[str, str, float]] = [
-    # Family / Relative emergency impersonation
     (r"\b(new number|lost my phone|phone broke|dropped my phone)\b", "Relative 'new number / broken phone' impersonation", 0.45),
     (r"\b(send money|transfer money|urgent transfer|need cash|wire me)\b", "Urgent money transfer request", 0.50),
     (r"\b(can't talk right now|text only|do not call|don't call)\b", "Avoidance of voice verification call", 0.40),
     (r"(رقمي الجديد|ضاع جوالي|انكسر جوالي|تلفوني خربان)", "انتحال صفة قريب (رقم جديد / هاتف معطل)", 0.48),
     (r"(حول لي مبلغ|أرسل لي فلوس|محتاج مبلغ ضروري|تحويل فوري)", "طلب تحويل مالي عاجل", 0.52),
     (r"(لا تتصل|كلمني واتساب فقط|ما أقدر أرد مكالمة)", "تهرب من التحقق عبر المكالمة الصوتية", 0.42),
-    # UAE Authority / Bank / OTP spoofing
     (r"\b(uae\s*pass|emirates\s*id|icp|mohre|central\s*bank|dubai\s*police|abu\s*dhabi\s*police)\b", "UAE official authority / identity reference", 0.35),
     (r"\b(account (suspended|blocked|frozen)|card blocked|update your kyc|emirates id expired)\b", "Account suspension / KYC scare tactic", 0.52),
     (r"\b(otp|verification code|one-time password|cvv|pin code)\b", "Request for secret OTP / banking code", 0.55),
     (r"(الهوية الإماراتية|المركزي الإماراتي|شرطة دبي|شرطة أبوظبي|الهوية الرقمية)", "إشارة لجهة رسمية أو هوية رقمية", 0.35),
     (r"(تم إيقاف حسابك|تجميد حسابك|تحديث البيانات|انتهاء صلاحية الهوية|حظر البطاقة)", "تهديد بإيقاف الحساب أو طلب تحديث بيانات", 0.52),
     (r"(رمز التحقق|كود التفعيل|الرقم السري|بيانات البطاقة)", "طلب رمز التحقق السري (OTP)", 0.55),
-    # Delivery / Prize / Crypto lures
     (r"\b(delivery fee|customs fee|unclaimed package|won a prize|gift card|usdt|bitcoin)\b", "Delivery fee / prize / crypto lure", 0.45),
     (r"(رسوم التوصيل|رسوم جمركية|ربحت جائزة|تأكيد استلام الشحنة)", "خدعة رسوم التوصيل أو الجوائز الوهمية", 0.45),
 ]
@@ -81,13 +75,6 @@ def _detect_language(text: str) -> str:
 
 
 def _compute_stylometry_and_burstiness(text: str, lang: str) -> Dict[str, Any]:
-    """
-    Statistical linguistic analysis for AI-generated messages:
-      - Sentence burstiness (CV of sentence word counts): humans write with mixed short & long bursts;
-        LLMs write with uniform medium-length sentences.
-      - Token entropy & vocabulary uniformity
-      - Known AI boilerplate phrase matches (English & Arabic)
-    """
     cleaned = text.strip()
     sentences = [s.strip() for s in re.split(r"[.!?\n؟।]+", cleaned) if len(s.strip()) > 2]
     words = re.findall(r"\w+", cleaned.lower())
@@ -101,7 +88,6 @@ def _compute_stylometry_and_burstiness(text: str, lang: str) -> Dict[str, Any]:
     else:
         burstiness_cv = 0.42
 
-    # Low burstiness (< 0.28) across multiple sentences is characteristic of LLM output
     if len(sentences) >= 2 and burstiness_cv < 0.28:
         burstiness_ai_score = min(0.88, 0.62 + (0.28 - burstiness_cv) * 1.2)
     elif len(sentences) >= 3 and burstiness_cv < 0.38:
@@ -109,7 +95,6 @@ def _compute_stylometry_and_burstiness(text: str, lang: str) -> Dict[str, Any]:
     else:
         burstiness_ai_score = 0.22
 
-    # Check AI boilerplate phrases
     lower_text = cleaned.lower()
     matched_ai_phrases: List[str] = []
     for pat in AI_PHRASE_PATTERNS_EN:
@@ -122,8 +107,6 @@ def _compute_stylometry_and_burstiness(text: str, lang: str) -> Dict[str, Any]:
             matched_ai_phrases.append(m.group(0))
 
     phrase_boost = min(0.65, len(matched_ai_phrases) * 0.24)
-
-    # Punctuation & em-dash / structured bullet density (common in LLM messages)
     structured_markers = len(re.findall(r"(—|–|•|\n\d+\.|\*\*)", cleaned))
     structure_boost = min(0.30, structured_markers * 0.10)
 
@@ -156,7 +139,6 @@ def _run_hf_text_ai_detector(text: str) -> Optional[float]:
         for idx, p in enumerate(probs):
             label = str(id2label.get(idx, id2label.get(str(idx), ""))).lower()
             if any(k in label for k in ["fake", "ai", "chatgpt", "generated", "machine", "label_0"]):
-                # In openai-community/roberta-base-openai-detector, index 0 is 'Fake'
                 if label == "label_0" and "openai" not in settings.hf_text_ai_model.lower():
                     continue
                 fake_prob += float(p)
@@ -178,7 +160,6 @@ def _analyze_scam_and_links(text: str, sender: Optional[str] = None) -> Dict[str
             matched_tactics.append(description)
             risk_sum += weight
 
-    # Extract URLs
     urls = re.findall(r"https?://[^\s<>\"']+|www\.[^\s<>\"']+", text, flags=re.IGNORECASE)
     suspicious_links: List[str] = []
     for u in urls:
@@ -199,7 +180,6 @@ def _analyze_scam_and_links(text: str, sender: Optional[str] = None) -> Dict[str
             suspicious_links.append(u)
             risk_sum += 0.15
 
-    # Urgency exclamation / ALL CAPS pressure
     caps_words = re.findall(r"\b[A-Z]{4,}\b", text)
     if len(caps_words) >= 2 or text.count("!") >= 3:
         matched_tactics.append("High-pressure urgency punctuation / capitalization")
@@ -216,11 +196,6 @@ def _analyze_scam_and_links(text: str, sender: Optional[str] = None) -> Dict[str
 
 
 def analyze_text_message(text: str, sender: Optional[str] = None) -> Tuple[List[Signal], Dict[str, Any]]:
-    """
-    Analyzes a text message (WhatsApp / SMS / Email / Social DM) for:
-      1. AI-generated / Deepfake text authorship (`text` signal)
-      2. Scam, impersonation, urgency & malicious link tactics (`scam` signal)
-    """
     lang = _detect_language(text)
     stylo = _compute_stylometry_and_burstiness(text, lang)
     hf_score = _run_hf_text_ai_detector(text)
@@ -229,7 +204,6 @@ def analyze_text_message(text: str, sender: Optional[str] = None) -> Tuple[List[
     models_used: List[str] = []
     if hf_score is not None:
         models_used.append(settings.hf_text_ai_model)
-        # For Arabic text, weight stylometry + Arabic AI phrase detection higher since RoBERTa is English-trained
         if lang == "ar":
             ai_score = round(0.30 * hf_score + 0.70 * stylo["stylometry_ai_score"], 4)
         else:
@@ -238,7 +212,6 @@ def analyze_text_message(text: str, sender: Optional[str] = None) -> Tuple[List[
         ai_score = stylo["stylometry_ai_score"]
     models_used.append("Burstiness & Bilingual Stylometry (EN+AR)")
 
-    # If the message is an AI-crafted scam template, correlate AI score slightly with formal scam templates
     if scam_res["scam_risk_score"] >= 0.70 and len(stylo["matched_ai_phrases"]) >= 1:
         ai_score = max(ai_score, 0.78)
 
@@ -278,7 +251,7 @@ def analyze_text_message(text: str, sender: Optional[str] = None) -> Tuple[List[
 
     text_sig = Signal(
         key="text",
-        status=text_status,  # type: ignore[arg-type]
+        status=text_status,
         score=ai_score,
         confidence=round(min(0.95, 0.58 + abs(ai_score - 0.5) * 0.68), 3),
         model=" + ".join(models_used),
@@ -294,7 +267,7 @@ def analyze_text_message(text: str, sender: Optional[str] = None) -> Tuple[List[
 
     scam_sig = Signal(
         key="scam",
-        status=scam_status,  # type: ignore[arg-type]
+        status=scam_status,
         score=scam_score,
         confidence=round(min(0.97, 0.65 + abs(scam_score - 0.5) * 0.65), 3),
         model="UAE Bilingual Scam & Phishing Inspector",
@@ -313,4 +286,3 @@ def analyze_text_message(text: str, sender: Optional[str] = None) -> Tuple[List[
         }
     }
     return [text_sig, scam_sig], forensics_payload
-

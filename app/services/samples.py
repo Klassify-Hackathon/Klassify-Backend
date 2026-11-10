@@ -1,10 +1,9 @@
 import io
-import math
 import subprocess
 import tempfile
 import wave
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import List, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, PngImagePlugin
@@ -96,15 +95,12 @@ SAMPLES_CATALOG: List[SampleItem] = [
 
 
 def _build_synthetic_ai_image() -> Tuple[bytes, str, str]:
-    """Generates a hyper-smooth image with periodic checkerboard high-frequency grid + C2PA/Midjourney metadata."""
     w, h = 256, 256
     y, x = np.mgrid[0:h, 0:w]
-    # Smooth gradient + high-frequency periodic checkerboard upsampling artifact
     r = ((x / w) * 180 + 40 + 18 * ((x % 2) ^ (y % 2))).clip(0, 255).astype(np.uint8)
     g = ((y / h) * 160 + 50 + 18 * ((x % 2) ^ (y % 2))).clip(0, 255).astype(np.uint8)
     b = (140 + 18 * ((x % 2) ^ (y % 2))).clip(0, 255).astype(np.uint8)
     rgb = np.stack([r, g, b], axis=-1)
-    # Inject a high-contrast spliced patch for ELA detection
     rgb[80:160, 80:160] = 250
 
     img = Image.fromarray(rgb, mode="RGB")
@@ -119,7 +115,6 @@ def _build_synthetic_ai_image() -> Tuple[bytes, str, str]:
 
 
 def _build_authentic_camera_image() -> Tuple[bytes, str, str]:
-    """Generates an image with natural 1/f texture + uniform Gaussian sensor noise + Apple iPhone EXIF."""
     rng = np.random.default_rng(42)
     w, h = 256, 256
     y, x = np.mgrid[0:h, 0:w]
@@ -132,9 +127,9 @@ def _build_authentic_camera_image() -> Tuple[bytes, str, str]:
 
     img = Image.fromarray(rgb, mode="RGB")
     exif = img.getexif()
-    exif[271] = "Apple"  # Make
-    exif[272] = "iPhone 16 Pro"  # Model
-    exif[305] = "18.1"  # Software
+    exif[271] = "Apple"
+    exif[272] = "iPhone 16 Pro"
+    exif[305] = "18.1"
 
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=92, exif=exif.tobytes())
@@ -142,17 +137,14 @@ def _build_authentic_camera_image() -> Tuple[bytes, str, str]:
 
 
 def _build_cloned_voice_wav() -> Tuple[bytes, str, str]:
-    """Generates a stationary synthetic vocoder waveform with exact-zero digital silence gaps + ElevenLabs marker."""
     sr = 16000
     duration = 3.0
     t = np.linspace(0, duration, int(sr * duration), endpoint=False)
-    # Stationary robotic harmonic buzz with zero HF above 4kHz and exact-zero silence gaps
     wav = (
         0.5 * np.sin(2 * np.pi * 180 * t)
         + 0.25 * np.sin(2 * np.pi * 360 * t)
         + 0.12 * np.sin(2 * np.pi * 540 * t)
     )
-    # Insert exact-zero digital silence blocks
     wav[int(0.8 * sr) : int(1.1 * sr)] = 0.0
     wav[int(1.9 * sr) : int(2.2 * sr)] = 0.0
     pcm = (wav * 28000).astype(np.int16)
@@ -163,20 +155,17 @@ def _build_cloned_voice_wav() -> Tuple[bytes, str, str]:
         wf.setsampwidth(2)
         wf.setframerate(sr)
         wf.writeframes(pcm.tobytes())
-    # Append ElevenLabs metadata footer tag
     raw = buf.getvalue() + b"LISTINFOISFT\x14\x00\x00\x00ElevenLabs-XTTS-v2\x00"
     return raw, "urgent_relative_elevenlabs_clone.wav", "audio/wav"
 
 
 def _build_natural_voice_wav() -> Tuple[bytes, str, str]:
-    """Generates a natural speech-like modulated signal with organic room noise floor, breath transients, and broadband spectrum."""
     rng = np.random.default_rng(101)
     sr = 16000
     duration = 3.0
     n = int(sr * duration)
     t = np.linspace(0, duration, n, endpoint=False)
 
-    # Syllabic amplitude envelope with high natural shimmer/variation
     env = (
         np.exp(-((t - 0.4) ** 2) / 0.03) * 0.8
         + np.exp(-((t - 0.9) ** 2) / 0.015) * 0.4
@@ -184,7 +173,6 @@ def _build_natural_voice_wav() -> Tuple[bytes, str, str]:
         + np.exp(-((t - 2.1) ** 2) / 0.02) * 0.35
         + np.exp(-((t - 2.6) ** 2) / 0.04) * 0.7
     )
-    # Add micro-shimmer & F0 pitch contour
     f0 = 140 + 25 * np.sin(2 * np.pi * 1.7 * t) + rng.normal(0, 2.0, n)
     phase = 2 * np.pi * np.cumsum(f0) / sr
     voiced = sum((1.0 / k) * np.sin(k * phase) for k in range(1, 14))
@@ -205,14 +193,12 @@ def _build_natural_voice_wav() -> Tuple[bytes, str, str]:
 
 
 def _build_deepfake_video() -> Tuple[bytes, str, str]:
-    """Generates a short MP4 video with flickering face-swap splicing frames + synthetic voice + Runway/HeyGen tag."""
     with tempfile.TemporaryDirectory(prefix="klassify_sample_vid_") as tmpdir:
         tmp = Path(tmpdir)
         for i in range(6):
             img_bytes, _, _ = _build_synthetic_ai_image()
             img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
             draw = ImageDraw.Draw(img)
-            # Introduce sharp inter-frame flicker in the center face region
             if i % 2 == 1:
                 draw.rectangle([60, 60, 190, 190], fill=(25, 240, 250))
             img.save(tmp / f"f_{i:02d}.png")
@@ -251,7 +237,6 @@ def _build_deepfake_video() -> Tuple[bytes, str, str]:
         )
         if out_mp4.exists():
             return out_mp4.read_bytes(), "suspicious_official_statement_heygen.mp4", "video/mp4"
-    # Fallback to image if ffmpeg libx264 unavailable
     return _build_synthetic_ai_image()
 
 
@@ -293,4 +278,3 @@ def run_sample_analysis(sample_id: str) -> AnalyzeResponse:
         return run_text_analysis(msg, sender="Sister")
 
     raise KeyError(f"Unknown sample_id: {sample_id}")
-
