@@ -12,6 +12,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.Deep_Fake_img import router as deepfake_img_router
+from app.api.Deep_Fake_Video import router as deepfake_video_router
 from app.api.routes import router
 from app.config import settings
 from app.detectors.model_registry import registry
@@ -85,7 +87,7 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
             return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
 
     # 2. Optional constant-time API Key authentication for protected endpoints
-    if settings.api_key and request.url.path.startswith(("/analyze", "/report", "/samples")):
+    if settings.api_key and request.url.path.startswith(("/analyze", "/report", "/samples", "/deepfake_img", "/deepfake_video")):
         provided_key = request.headers.get("x-api-key") or ""
         if not provided_key:
             auth_header = request.headers.get("authorization") or ""
@@ -149,6 +151,8 @@ app.add_middleware(
 )
 
 app.include_router(router)
+app.include_router(deepfake_img_router)
+app.include_router(deepfake_video_router)
 
 
 if __name__ == "__main__":
