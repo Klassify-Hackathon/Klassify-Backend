@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     hf_ai_image_model: str = "umm-maybe/AI-image-detector"
     hf_audio_deepfake_model: str = "MelodyMachine/Deepfake-audio-detection-V2"
     hf_text_ai_model: str = "openai-community/roberta-base-openai-detector"
+    # Model for the dedicated /deep_fake_audio section (AudioModeTest.ipynb): HumanVoice vs AIVoice.
+    # Note: this is separate from hf_audio_deepfake_model, which powers the main /analyze pipeline.
+    hf_deepfake_audio_section_model: str = "Hemgg/Deepfake-audio-detection"
 
     # Fusion Engine Parameters (Exact Klassify Spec)
     weight_video_visual: float = 0.45

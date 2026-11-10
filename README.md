@@ -93,6 +93,7 @@ When the server starts, it logs your **Expo Go LAN URL** (e.g. `http://192.168.1
 | `POST` | `/report` | Generates a forensic incident report (`KLS-UAE-...`) with SHA-256 evidence hash & UAE authority contacts. |
 | `POST` | `/deepfake_img` | **Deepfake image section** — direct **Deepfake vs Real** classification from the MLTest model (`dima806/deepfake_vs_real_image_detection`). Returns `{ prediction, confidence, fake_probability, verdict, privacy }`. |
 | `POST` | `/deepfake_video` | **Deepfake video section** — splits an uploaded video into sampled frame chunks (1 frame/sec by default), classifies each chunk with the same model, aggregates into `{ prediction, mean_fake_probability, max_fake_probability, frames[], verdict }`. Accepts `sample_interval_seconds` and `max_frames` form fields. |
+| `POST` | `/deep_fake_audio` | **Deepfake audio section** (AudioModeTest model, `Hemgg/Deepfake-audio-detection`) — decodes wav/mp3/m4a via ffmpeg to 16 kHz mono, splits into time chunks (10s default), classifies each, returns the simple yes/no rule: mean AI probability ≤ 50% → `{ is_real_voice: true }`; above that, fake. Accepts `segment_seconds` and `max_audio_seconds` form fields. |
 | `GET` | `/models` | Shows Apple Silicon MPS / CUDA / CPU status and loaded Hugging Face models. |
 | `GET` | `/health` | Health and readiness check. |
 
