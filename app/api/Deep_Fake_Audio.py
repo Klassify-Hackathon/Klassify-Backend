@@ -56,6 +56,10 @@ class UnusableAudioError(ValueError):
     """Raised when the upload cannot be decoded as audio, or is too short."""
 
 
+class ModelUnavailableError(RuntimeError):
+    """Raised when the audio classifier cannot be loaded for inference."""
+
+
 def validate_audio_parameters(segment_seconds: float, max_audio_seconds: float) -> None:
     minimum_seconds = 1.0 / SAMPLE_RATE
     if not math.isfinite(segment_seconds) or segment_seconds < minimum_seconds:
@@ -83,7 +87,7 @@ class DeepfakeAudioClassifier:
         if self._pair is not None:
             return self._pair
         if self._failed:
-            raise RuntimeError(
+            raise ModelUnavailableError(
                 "Deepfake audio model is unavailable (offline, disabled, or failed to load)."
             )
         with self._lock:
@@ -106,7 +110,7 @@ class DeepfakeAudioClassifier:
                 return self._pair
             except Exception as exc:
                 self._failed = True
-                raise RuntimeError(
+                raise ModelUnavailableError(
                     "Deepfake audio model is unavailable (offline, disabled, or failed to load)."
                 ) from exc
 
@@ -176,7 +180,7 @@ def _split_segments(
     """
     if segment_seconds >= len(waveform) / float(SAMPLE_RATE):
         return [(0.0, waveform)]
-    segment_length = int(segment_seconds * SAMPLE_RATE)
+    segment_length = max(1, int(segment_seconds * SAMPLE_RATE))
     segments: List[Tuple[float, np.ndarray]] = []
     start = 0
     while start < len(waveform):
@@ -239,7 +243,8 @@ def analyze_audio_bytes(
         raise UnusableAudioError("Audio is too short or could not be decoded; it may be corrupt or unsupported.")
 
     if max_audio_seconds < len(waveform) / float(SAMPLE_RATE):
-        waveform = waveform[: int(max_audio_seconds * SAMPLE_RATE)]
+        sample_count = max(1, int(max_audio_seconds * SAMPLE_RATE))
+        waveform = waveform[:sample_count]
     duration_seconds = round(len(waveform) / float(SAMPLE_RATE), 2)
 
     chunks = _split_segments(waveform, segment_seconds)

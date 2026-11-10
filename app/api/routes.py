@@ -1,3 +1,4 @@
+import logging
 import shutil
 from typing import List, Optional
 
@@ -20,12 +21,14 @@ from app.services.samples import SAMPLES_CATALOG, run_sample_analysis
 from app.api.Deep_Fake_Audio import (
     DEFAULT_MAX_AUDIO_SECONDS,
     DEFAULT_SEGMENT_SECONDS,
+    ModelUnavailableError,
     UnusableAudioError,
     analyze_audio_bytes,
     validate_audio_parameters,
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 CHUNK_SIZE = 64 * 1024  # 64 KB streaming chunks
 
@@ -186,8 +189,11 @@ async def deep_fake_audio_endpoint(
         )
     except UnusableAudioError as exc:
         raise HTTPException(status_code=415, detail=str(exc))
-    except RuntimeError:
+    except ModelUnavailableError:
         raise HTTPException(
             status_code=503,
             detail="Deepfake audio model is unavailable; download model weights and retry (see scripts/download_models.py).",
         )
+    except RuntimeError as exc:
+        logger.exception("Unexpected runtime error during deepfake audio inference.")
+        raise HTTPException(status_code=500, detail="Deepfake audio analysis failed.") from exc

@@ -170,13 +170,13 @@ def analyze_video_bytes(
     }
 
 
-@router.post("")
+@router.post("", response_model=DeepfakeVideoResponse)
 async def deepfake_video_endpoint(
     file: UploadFile = File(...),
     sample_interval_seconds: float = Form(default=DEFAULT_SAMPLE_INTERVAL_SECONDS),
     max_frames: Optional[int] = Form(default=None),
 ):
-    if sample_interval_seconds <= 0:
+    if not math.isfinite(sample_interval_seconds) or sample_interval_seconds <= 0:
         raise HTTPException(status_code=422, detail="sample_interval_seconds must be greater than zero.")
     if max_frames is not None and max_frames <= 0:
         raise HTTPException(status_code=422, detail="max_frames must be greater than zero when provided.")

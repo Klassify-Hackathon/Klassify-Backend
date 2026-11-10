@@ -21,6 +21,7 @@ from typing import Any, Dict
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from PIL import Image, UnidentifiedImageError
+from starlette.concurrency import run_in_threadpool
 
 from app.api import Deep_Fake_model as model_engine
 from app.api.Deep_Fake_model import ImageTooLargeError, UnusableMediaError
@@ -38,13 +39,24 @@ def _load_image(data: bytes) -> Image.Image:
         raise UnusableMediaError("Uploaded image is empty.")
     try:
         image = Image.open(io.BytesIO(data))
-        image.load()
+    except Image.DecompressionBombError as exc:
+        raise ImageTooLargeError(
+            f"Image exceeds the {settings.max_image_pixels} pixel limit."
+        ) from exc
     except (UnidentifiedImageError, OSError) as exc:
         raise UnusableMediaError("Uploaded file is not a decodable image.") from exc
     if image.width * image.height > settings.max_image_pixels:
         raise ImageTooLargeError(
             f"Image exceeds the {settings.max_image_pixels} pixel limit."
         )
+    try:
+        image.load()
+    except Image.DecompressionBombError as exc:
+        raise ImageTooLargeError(
+            f"Image exceeds the {settings.max_image_pixels} pixel limit."
+        ) from exc
+    except (UnidentifiedImageError, OSError) as exc:
+        raise UnusableMediaError("Uploaded file is not a decodable image.") from exc
     return image.convert("RGB")
 
 
@@ -71,13 +83,13 @@ def analyze_image_bytes(image_bytes: bytes) -> Dict[str, Any]:
     }
 
 
-@router.post("")
+@router.post("", response_model=DeepfakeImageResponse)
 async def deepfake_image_endpoint(file: UploadFile = File(...)):
     data = await _read_upload_bounded(file, max_bytes=MAX_UPLOAD_BYTES)
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded image is empty.")
     try:
-        return analyze_image_bytes(data)
+        return await run_in_threadpool(analyze_image_bytes, data)
     except ImageTooLargeError as exc:
         raise HTTPException(status_code=413, detail=str(exc))
     except UnusableMediaError as exc:

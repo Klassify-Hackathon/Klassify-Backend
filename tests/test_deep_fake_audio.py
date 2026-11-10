@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 import app.api.Deep_Fake_Audio as deepfake_audio
 from app.api.Deep_Fake_Audio import (
     DeepfakeAudioClassifier,
+    ModelUnavailableError,
     UnusableAudioError,
     analyze_audio_bytes,
 )
@@ -144,6 +145,15 @@ def test_analyze_audio_bytes_segment_chunking(audio_stub):
     assert result["segments"][3]["start_seconds"] == pytest.approx(1.5)
 
 
+def test_split_segments_always_advances_for_subsample_duration():
+    waveform = np.arange(3, dtype=np.float32)
+
+    segments = deepfake_audio._split_segments(waveform, segment_seconds=1e-10)
+
+    assert len(segments) == 1
+    assert segments[0][1].tolist() == [0.0]
+
+
 def test_analyze_audio_bytes_max_audio_seconds_cap(audio_stub):
     # 8s of input capped to 1.0s -> only 2 segments at 0.5s chunking
     result = analyze_audio_bytes(
@@ -151,6 +161,17 @@ def test_analyze_audio_bytes_max_audio_seconds_cap(audio_stub):
     )
     assert result["total_segments"] == 2
     assert result["duration_seconds"] == pytest.approx(1.0)
+
+
+def test_analyze_audio_bytes_keeps_at_least_one_sample_when_capped(audio_stub):
+    result = analyze_audio_bytes(
+        _pcm_wav_bytes(seconds=2.0),
+        max_audio_seconds=1.0 / deepfake_audio.SAMPLE_RATE,
+    )
+
+    assert result["total_segments"] == 1
+    assert result["duration_seconds"] == 0.0
+    assert result["segments"][0]["start_seconds"] == 0.0
 
 
 def test_analyze_audio_bytes_rejects_bad_params(audio_stub):
@@ -169,10 +190,11 @@ def test_analyze_audio_bytes_rejects_bad_params(audio_stub):
         analyze_audio_bytes(wav, max_audio_seconds=float("inf"))
 
 
-def test_analyze_audio_bytes_temp_file_deleted(audio_stub):
+def test_analyze_audio_bytes_temp_file_deleted(audio_stub, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "temp_dir", tmp_path)
     analyze_audio_bytes(_pcm_wav_bytes())
     leftovers = [
-        p for p in settings.temp_dir.iterdir() if p.name.startswith("deepfake_audio_")
+        p for p in tmp_path.iterdir() if p.name.startswith("deepfake_audio_")
     ]
     assert leftovers == []
 
@@ -195,7 +217,7 @@ def test_classifier_raises_when_model_unavailable(monkeypatch):
 
     monkeypatch.setattr(deepfake_audio.registry, "_local_only_flag", broken_offline_guard)
     classifier = DeepfakeAudioClassifier()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ModelUnavailableError):
         classifier.classify([np.zeros(16000, dtype=np.float32)])
 
 
@@ -256,13 +278,33 @@ def test_api_deep_fake_audio_bad_params(audio_stub):
 
 def test_api_deep_fake_audio_model_unavailable_returns_503(monkeypatch):
     def broken_classifier():
-        raise RuntimeError("offline")
+        raise ModelUnavailableError("offline")
 
     monkeypatch.setattr(deepfake_audio, "get_classifier", broken_classifier)
     res = client.post(
         "/deep_fake_audio", files={"file": ("voice.wav", _pcm_wav_bytes(), "audio/wav")}
     )
     assert res.status_code == 503
+
+
+def test_api_deep_fake_audio_inference_runtime_error_is_logged_and_returns_500(
+    monkeypatch, caplog
+):
+    class BrokenInferenceClassifier:
+        def classify(self, waveforms, batch_size=deepfake_audio.DEFAULT_BATCH_SIZE):
+            raise RuntimeError("invalid model output")
+
+    monkeypatch.setattr(
+        deepfake_audio, "get_classifier", lambda: BrokenInferenceClassifier()
+    )
+    res = client.post(
+        "/deep_fake_audio",
+        files={"file": ("voice.wav", _pcm_wav_bytes(), "audio/wav")},
+    )
+
+    assert res.status_code == 500
+    assert "model is unavailable" not in res.json()["detail"]
+    assert "invalid model output" in caplog.text
 
 
 def test_api_deep_fake_audio_requires_api_key(monkeypatch, audio_stub):
