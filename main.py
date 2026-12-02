@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from app.api.Deep_Fake_img import router as deepfake_img_router
 from app.api.Deep_Fake_Video import router as deepfake_video_router
 from app.api.routes import router
-from app.config import AUDIO_MODEL_ID, IMAGE_MODEL_ID, settings
+from app.config import AUDIO_MODEL_ID, IMAGE_AI_MODEL_ID, IMAGE_FORENSICS_MODEL_ID, IMAGE_MODEL_ID, settings
 from app.detectors.model_registry import registry
 
 logging.basicConfig(
@@ -39,10 +39,14 @@ async def lifespan(app: FastAPI):
     lan_ip = get_lan_ip()
     logger.info(f"Starting {settings.app_name} v{settings.version}")
     logger.info(f"Compute Device: {registry.device.upper()}")
+    logger.info(f"IMAGE_FORENSICS_MODEL_ID: {IMAGE_FORENSICS_MODEL_ID}")
+    logger.info(f"IMAGE_AI_MODEL_ID: {IMAGE_AI_MODEL_ID}")
     logger.info(f"IMAGE_MODEL_ID: {IMAGE_MODEL_ID}")
     logger.info(f"AUDIO_MODEL_ID: {AUDIO_MODEL_ID}")
     logger.info(f"Expo Go LAN URL: http://{lan_ip}:{settings.port}")
     if settings.preload_models:
+        registry.get_image_forensics_model()
+        registry.get_image_ai_model()
         registry.get_image_deepfake_model()
         registry.get_audio_deepfake_model()
     yield

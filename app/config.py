@@ -4,6 +4,8 @@ from typing import Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 IMAGE_MODEL_ID = "dima806/deepfake_vs_real_image_detection"
+IMAGE_FORENSICS_MODEL_ID = "buildborderless/CommunityForensics-DeepfakeDet-ViT"
+IMAGE_AI_MODEL_ID = "haywoodsloan/ai-image-detector-deploy"
 AUDIO_MODEL_ID = "MelodyMachine/Deepfake-audio-detection-V2"
 
 
@@ -28,10 +30,12 @@ class Settings(BaseSettings):
     api_key: Optional[str] = None
 
     device: str = "auto"
-    preload_models: bool = False
+    preload_models: bool = True
     enable_hf_models: bool = True
 
     hf_deepfake_image_model: str = IMAGE_MODEL_ID
+    hf_forensics_image_model: str = IMAGE_FORENSICS_MODEL_ID
+    hf_ai_image_model: str = IMAGE_AI_MODEL_ID
     hf_audio_deepfake_model: str = AUDIO_MODEL_ID
     hf_text_ai_model: str = "openai-community/roberta-base-openai-detector"
     # Model for the dedicated /deep_fake_audio section (AudioModeTest.ipynb): HumanVoice vs AIVoice.
@@ -49,9 +53,9 @@ class Settings(BaseSettings):
     ok_threshold: float = 0.25
     disagreement_delta: float = 0.40
 
-    max_video_frames: int = 8
+    max_video_frames: int = 5
     max_upload_mb: int = 50
-    max_image_pixels: int = 25_000_000
+    max_image_pixels: int = 65_000_000
     rate_limit_per_minute: int = 120
     max_tracked_ips: int = 4096
     temp_dir: Path = Path("/tmp/klassify_uploads")

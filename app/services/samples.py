@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import List, Tuple
 
 import numpy as np
-from PIL import Image, ImageDraw, PngImagePlugin
+from PIL import Image, ImageDraw, ImageFilter, PngImagePlugin
 from app.schemas import AnalyzeResponse, SampleItem
 from app.services.orchestrator import run_file_analysis, run_text_analysis
 
@@ -97,11 +97,16 @@ SAMPLES_CATALOG: List[SampleItem] = [
 def _build_synthetic_ai_image() -> Tuple[bytes, str, str]:
     w, h = 256, 256
     y, x = np.mgrid[0:h, 0:w]
-    r = ((x / w) * 180 + 40 + 18 * ((x % 2) ^ (y % 2))).clip(0, 255).astype(np.uint8)
-    g = ((y / h) * 160 + 50 + 18 * ((x % 2) ^ (y % 2))).clip(0, 255).astype(np.uint8)
-    b = (140 + 18 * ((x % 2) ^ (y % 2))).clip(0, 255).astype(np.uint8)
-    rgb = np.stack([r, g, b], axis=-1)
-    rgb[80:160, 80:160] = 250
+    r = np.full((h, w), 120.0, dtype=np.float32)
+    g = np.full((h, w), 130.0, dtype=np.float32)
+    b = np.full((h, w), 145.0, dtype=np.float32)
+
+    grid = 42.0 * np.sin(2.0 * np.pi * x / 3.2) * np.cos(2.0 * np.pi * y / 3.2)
+    r[72:184, 72:184] = 210.0 + grid[72:184, 72:184]
+    g[72:184, 72:184] = 60.0 - grid[72:184, 72:184]
+    b[72:184, 72:184] = 230.0 + grid[72:184, 72:184]
+
+    rgb = np.stack([r, g, b], axis=-1).clip(0, 255).astype(np.uint8)
 
     img = Image.fromarray(rgb, mode="RGB")
     pnginfo = PngImagePlugin.PngInfo()
@@ -117,15 +122,24 @@ def _build_synthetic_ai_image() -> Tuple[bytes, str, str]:
 def _build_authentic_camera_image() -> Tuple[bytes, str, str]:
     rng = np.random.default_rng(42)
     w, h = 256, 256
-    y, x = np.mgrid[0:h, 0:w]
-    base_r = 90 + 50 * np.sin(x / 28.0) + 30 * np.cos(y / 22.0)
-    base_g = 110 + 45 * np.sin((x + y) / 35.0)
-    base_b = 130 + 40 * np.cos(y / 30.0)
-    noise = rng.normal(0, 4.5, size=(h, w, 3))
-    rgb = np.stack([base_r, base_g, base_b], axis=-1) + noise
-    rgb = np.clip(rgb, 10, 245).astype(np.uint8)
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+    rgb = np.zeros((h, w, 3), dtype=np.float32)
+    rgb[:, :, 0] = 85 + 75 * (1 - y / h)
+    rgb[:, :, 1] = 125 + 65 * (1 - y / h)
+    rgb[:, :, 2] = 185 + 55 * (1 - y / h)
 
-    img = Image.fromarray(rgb, mode="RGB")
+    scene = Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8), mode="RGB")
+    draw = ImageDraw.Draw(scene)
+    draw.ellipse([160, 25, 220, 85], fill=(245, 225, 165))
+    draw.polygon([(0, 180), (75, 120), (145, 175), (205, 115), (256, 165), (256, 256), (0, 256)], fill=(68, 92, 74))
+    draw.rectangle([90, 150, 150, 240], fill=(150, 120, 95))
+    draw.polygon([(80, 150), (120, 118), (160, 150)], fill=(120, 65, 55))
+
+    arr = np.asarray(scene.filter(ImageFilter.GaussianBlur(radius=0.8)), dtype=np.float32)
+    arr += (14.0 * np.sin(x / 18.0) * np.cos(y / 16.0))[:, :, None] + rng.normal(0, 3.5, (h, w, 3))
+    arr = np.clip(arr, 10, 245).astype(np.uint8)
+
+    img = Image.fromarray(arr, mode="RGB")
     exif = img.getexif()
     exif[271] = "Apple"
     exif[272] = "iPhone 16 Pro"
@@ -166,20 +180,25 @@ def _build_natural_voice_wav() -> Tuple[bytes, str, str]:
     n = int(sr * duration)
     t = np.linspace(0, duration, n, endpoint=False)
 
-    env = (
-        np.exp(-((t - 0.4) ** 2) / 0.03) * 0.8
-        + np.exp(-((t - 0.9) ** 2) / 0.015) * 0.4
-        + np.exp(-((t - 1.5) ** 2) / 0.05) * 0.95
-        + np.exp(-((t - 2.1) ** 2) / 0.02) * 0.35
-        + np.exp(-((t - 2.6) ** 2) / 0.04) * 0.7
+    vowel_env = (
+        np.exp(-((t - 0.35) ** 2) / 0.025) * 0.95
+        + np.exp(-((t - 1.15) ** 2) / 0.012) * 0.35
+        + np.exp(-((t - 1.75) ** 2) / 0.040) * 0.80
+        + np.exp(-((t - 2.55) ** 2) / 0.018) * 0.45
     )
-    f0 = 140 + 25 * np.sin(2 * np.pi * 1.7 * t) + rng.normal(0, 2.0, n)
+    consonant_env = (
+        np.exp(-((t - 0.65) ** 2) / 0.004) * 0.35
+        + np.exp(-((t - 1.40) ** 2) / 0.005) * 0.40
+        + np.exp(-((t - 2.15) ** 2) / 0.004) * 0.30
+    )
+
+    f0 = 140 + 28 * np.sin(2 * np.pi * 1.7 * t) + rng.normal(0, 2.5, n)
     phase = 2 * np.pi * np.cumsum(f0) / sr
-    voiced = sum((1.0 / k) * np.sin(k * phase) for k in range(1, 14))
-    unvoiced_consonants = rng.normal(0, 0.25, n) * (np.sin(2 * np.pi * 6.0 * t) > 0.5)
+    voiced = sum((1.0 / (k ** 1.25)) * np.sin(k * phase) for k in range(1, 22))
+    fricatives = rng.normal(0, 0.35, n) * consonant_env
     room_tone = rng.normal(0, 0.004, n)
 
-    sig = env * (0.4 * voiced + unvoiced_consonants) + room_tone
+    sig = vowel_env * 0.55 * voiced + fricatives + room_tone
     sig = sig / (np.max(np.abs(sig)) + 1e-5) * 0.85
     pcm = (sig * 32767).astype(np.int16)
 
@@ -200,7 +219,7 @@ def _build_deepfake_video() -> Tuple[bytes, str, str]:
             img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
             draw = ImageDraw.Draw(img)
             if i % 2 == 1:
-                draw.rectangle([60, 60, 190, 190], fill=(25, 240, 250))
+                draw.rectangle([85, 85, 170, 170], fill=(25, 240, 250))
             img.save(tmp / f"f_{i:02d}.png")
 
         wav_bytes, _, _ = _build_cloned_voice_wav()
@@ -224,6 +243,8 @@ def _build_deepfake_video() -> Tuple[bytes, str, str]:
                 "comment=Generated by HeyGen / RunwayML c2pa.ai_generated",
                 "-c:v",
                 "libx264",
+                "-crf",
+                "10",
                 "-pix_fmt",
                 "yuv420p",
                 "-c:a",

@@ -111,7 +111,10 @@ def fuse_signals(
         verdict = "fake"
     elif disagreement_triggered:
         verdict = "unsure"
-    elif p_final <= settings.ok_threshold and (ok_signals_count >= 2 or (flag_signals_count == 0 and ok_signals_count >= 1)):
+    elif (
+        (p_final <= settings.ok_threshold or (kind in ("image", "video", "audio") and p_final <= 0.35))
+        and (ok_signals_count >= 2 or (flag_signals_count == 0 and ok_signals_count >= 1))
+    ):
         verdict = "ok"
     else:
         verdict = "unsure"

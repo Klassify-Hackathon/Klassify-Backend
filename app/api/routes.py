@@ -30,7 +30,7 @@ from app.api.Deep_Fake_Audio import (
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-CHUNK_SIZE = 64 * 1024
+CHUNK_SIZE = 1024 * 1024
 
 
 async def _read_upload_bounded(file: UploadFile, max_bytes: int) -> bytes:
@@ -64,7 +64,8 @@ async def _handle_media_upload(file: UploadFile, explicit_kind: str) -> AnalyzeR
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
     try:
-        return run_file_analysis(
+        return await run_in_threadpool(
+            run_file_analysis,
             file_bytes=data,
             filename=file.filename or f"upload.{explicit_kind}",
             mime_type=file.content_type,
@@ -137,7 +138,7 @@ async def analyze_endpoint(
     if text and text.strip():
         if len(text) > 20000:
             raise HTTPException(status_code=413, detail="Text message exceeds 20,000 character limit.")
-        return run_text_analysis(text=text.strip(), sender=sender[:128] if sender else None)
+        return await run_in_threadpool(run_text_analysis, text=text.strip(), sender=sender[:128] if sender else None)
 
     if file is None:
         raise HTTPException(
@@ -151,7 +152,8 @@ async def analyze_endpoint(
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
     try:
-        return run_file_analysis(
+        return await run_in_threadpool(
+            run_file_analysis,
             file_bytes=data,
             filename=file.filename or "upload.bin",
             mime_type=file.content_type,
@@ -163,7 +165,7 @@ async def analyze_endpoint(
 
 @router.post("/analyze/text", response_model=AnalyzeResponse)
 async def analyze_text_endpoint(payload: TextAnalyzeRequest):
-    return run_text_analysis(text=payload.text.strip(), sender=payload.sender)
+    return await run_in_threadpool(run_text_analysis, text=payload.text.strip(), sender=payload.sender)
 
 
 @router.get("/samples", response_model=List[SampleItem])
@@ -174,7 +176,7 @@ async def list_samples():
 @router.post("/samples/{sample_id}/analyze", response_model=AnalyzeResponse)
 async def analyze_sample_endpoint(sample_id: str):
     try:
-        return run_sample_analysis(sample_id)
+        return await run_in_threadpool(run_sample_analysis, sample_id)
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Sample '{sample_id}' not found.")
 

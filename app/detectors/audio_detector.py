@@ -137,31 +137,50 @@ def _compute_acoustic_dsp_forensics(waveform: np.ndarray, sr: int = SAMPLE_RATE)
     }
 
 
-def _run_hf_audio_classifier(waveform: np.ndarray, bundle: Optional[Tuple[Any, Any]]) -> Optional[float]:
-    if bundle is None:
-        return None
+def _extract_audio_fake_probs(logits: torch.Tensor, id2label: Dict[Any, Any]) -> List[float]:
+    probs_batch = torch.softmax(logits, dim=-1).cpu().numpy()
+    fake_indices = [
+        idx
+        for idx in range(probs_batch.shape[1])
+        if any(
+            k in str(id2label.get(idx, id2label.get(str(idx), ""))).lower()
+            for k in ["fake", "spoof", "deepfake", "synthetic", "ai", "clone", "generated"]
+        )
+    ]
+    results: List[float] = []
+    for probs in probs_batch:
+        if fake_indices:
+            fake_prob = sum(float(probs[i]) for i in fake_indices)
+        elif len(probs) >= 2:
+            fake_prob = float(probs[0])
+        else:
+            fake_prob = 0.0
+        results.append(round(float(min(0.99, max(0.01, fake_prob))), 4))
+    return results
+
+
+def _run_hf_audio_classifier_batch(
+    waveforms: List[np.ndarray], bundle: Optional[Tuple[Any, Any]]
+) -> List[Optional[float]]:
+    if bundle is None or not waveforms:
+        return [None] * len(waveforms)
     extractor, model = bundle
     try:
-        chunk = waveform[: SAMPLE_RATE * 10]
-        inputs = extractor(chunk, sampling_rate=SAMPLE_RATE, return_tensors="pt", padding=True)
+        chunks = [w[: SAMPLE_RATE * 10] for w in waveforms]
+        inputs = extractor(chunks, sampling_rate=SAMPLE_RATE, return_tensors="pt", padding=True)
         inputs = {k: v.to(registry.device) for k, v in inputs.items()}
-        with torch.no_grad():
+        with torch.inference_mode():
             outputs = model(**inputs)
-            probs = torch.softmax(outputs.logits, dim=-1)[0].cpu().numpy()
-
-        id2label = getattr(model.config, "id2label", {}) or {}
-        fake_prob = 0.0
-        matched = False
-        for idx, p in enumerate(probs):
-            label = str(id2label.get(idx, id2label.get(str(idx), ""))).lower()
-            if any(k in label for k in ["fake", "spoof", "deepfake", "synthetic", "ai", "clone", "generated"]):
-                fake_prob += float(p)
-                matched = True
-        if not matched and len(probs) >= 2:
-            fake_prob = float(probs[0])
-        return round(float(min(0.99, max(0.01, fake_prob))), 4)
+            id2label = getattr(model.config, "id2label", {}) or {}
+            scores = _extract_audio_fake_probs(outputs.logits, id2label)
+        return [s for s in scores]
     except Exception:
-        return None
+        return [None] * len(waveforms)
+
+
+def _run_hf_audio_classifier(waveform: np.ndarray, bundle: Optional[Tuple[Any, Any]]) -> Optional[float]:
+    res = _run_hf_audio_classifier_batch([waveform], bundle)
+    return res[0] if res else None
 
 
 def analyze_audio_stream(file_path: Path, is_video_container: bool = False) -> Tuple[Optional[Signal], Dict[str, Any]]:
@@ -182,19 +201,31 @@ def analyze_audio_stream(file_path: Path, is_video_container: bool = False) -> T
     duration_sec = round(len(waveform) / float(SAMPLE_RATE), 2)
     dsp_metrics = _compute_acoustic_dsp_forensics(waveform, SAMPLE_RATE)
     hf_bundle = registry.get_audio_deepfake_model()
-    hf_full_score = _run_hf_audio_classifier(waveform, hf_bundle)
 
     seg_len = SAMPLE_RATE * 2
     n_segs = min(8, max(1, int(np.ceil(len(waveform) / seg_len))))
-    segments: List[AudioSegmentScore] = []
+    valid_segments: List[Tuple[int, int, int, np.ndarray]] = []
     for i in range(n_segs):
         start_idx = i * seg_len
         end_idx = min(len(waveform), (i + 1) * seg_len)
         sub_wav = waveform[start_idx:end_idx]
         if len(sub_wav) < SAMPLE_RATE // 3:
             continue
+        valid_segments.append((i, start_idx, end_idx, sub_wav))
+
+    if hf_bundle is not None:
+        batch_inputs = [waveform] + [seg[3] for seg in valid_segments]
+        batch_scores = _run_hf_audio_classifier_batch(batch_inputs, hf_bundle)
+        hf_full_score = batch_scores[0]
+        seg_hf_scores = batch_scores[1:]
+    else:
+        hf_full_score = None
+        seg_hf_scores = [None] * len(valid_segments)
+
+    segments: List[AudioSegmentScore] = []
+    for idx_pos, (i, start_idx, end_idx, sub_wav) in enumerate(valid_segments):
         sub_dsp = _compute_acoustic_dsp_forensics(sub_wav, SAMPLE_RATE)["dsp_combined_score"]
-        sub_hf = _run_hf_audio_classifier(sub_wav, hf_bundle) if hf_bundle is not None else None
+        sub_hf = seg_hf_scores[idx_pos]
         seg_score = round(0.70 * sub_hf + 0.30 * sub_dsp, 4) if sub_hf is not None else sub_dsp
         segments.append(
             AudioSegmentScore(

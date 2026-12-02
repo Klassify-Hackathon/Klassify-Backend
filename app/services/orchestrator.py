@@ -147,7 +147,8 @@ def run_file_analysis(
             signals.append(vis_sig)
             forensics.update(vis_forensics)
         elif kind == "video":
-            vis_sig, vis_forensics = analyze_video_visuals(temp_path)
+            duration_hint = meta_forensics.get("metadata", {}).get("duration_sec")
+            vis_sig, vis_forensics = analyze_video_visuals(temp_path, duration_hint=duration_hint)
             signals.append(vis_sig)
             forensics.update(vis_forensics)
         elif kind == "audio":

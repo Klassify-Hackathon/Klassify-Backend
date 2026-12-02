@@ -186,7 +186,8 @@ def test_analyze_natural_voice_ok():
     assert res.status_code == 200
     body = res.json()
     assert body["kind"] == "audio"
-    assert body["verdict"] in ("ok", "unsure")
+    assert body["verdict"] == "ok"
+    assert body["fake_probability"] <= 0.30
     assert body["privacy"]["file_deleted"] is True
 
 
@@ -254,3 +255,120 @@ def test_samples_and_reporting():
     rep_body = rep_res.json()
     assert rep_body["report_id"].startswith("KLS-UAE-")
     assert len(rep_body["emergency_contacts"]) >= 2
+
+
+def test_real_no_exif_q60_bokeh_photo_stays_ok(monkeypatch):
+    import io
+    from PIL import Image
+    from app.config import settings
+    from app.services.samples import _build_authentic_camera_image
+
+    monkeypatch.setattr(settings, "enable_hf_models", False)
+    raw_bytes, _, _ = _build_authentic_camera_image()
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, format="JPEG", quality=60)
+    q60_no_exif = buf.getvalue()
+
+    res = client.post(
+        "/analyze",
+        files={"file": ("photo_bokeh_q60.jpg", q60_no_exif, "image/jpeg")},
+        data={"kind": "image"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["verdict"] == "ok"
+    assert body["fake_probability"] <= 0.25
+
+
+def _mp4_box(box_type: bytes, payload: bytes) -> bytes:
+    size = 8 + len(payload)
+    return size.to_bytes(4, "big") + box_type + payload
+
+
+def test_ai_metadata_signatures_vs_hardware_tags_and_isobmff_mdat(tmp_path):
+    from app.detectors.metadata_c2pa import analyze_metadata_and_c2pa
+
+    # Explicit AI tool strings should flag metadata
+    for idx, ai_tag in enumerate((b"Made with Google AI", b"ChatGPT", b"Galaxy AI")):
+        img_file = tmp_path / f"ai_tag_{idx}.bin"
+        img_file.write_bytes(b"EXIF\x00\x00" + ai_tag)
+        sig, _, _ = analyze_metadata_and_c2pa(img_file, kind="image", original_filename=img_file.name)
+        assert sig.status == "flag", f"Expected {ai_tag!r} to flag metadata"
+
+    # Real hardware/editor tags should NOT flag as AI generation
+    benign_file = tmp_path / "benign_tags.jpg"
+    benign_file.write_bytes(b"\xff\xd8\xff\xe1\x00\x40Google Inc. 2016 Adobe Photoshop Captura de imagen\xff\xd9")
+    benign_sig, _, _ = analyze_metadata_and_c2pa(benign_file, kind="image", original_filename=benign_file.name)
+    assert benign_sig.status != "flag"
+
+    # ISO-BMFF mdat payloads containing coincidental ASCII tokens must be skipped,
+    # while real trailing udta/moov boxes after mdat are still parsed.
+    ftyp = _mp4_box(b"ftyp", b"mp42\x00\x00\x00\x00mp42isom")
+    dirty_mdat = _mp4_box(b"mdat", b"\x00\x11\x22RVC runway firefly imagen Udio AI Audio" * 32)
+    clean_moov = _mp4_box(b"moov", _mp4_box(b"udta", b"\x00\x00Apple iPhone 15 Pro"))
+    clean_mp4 = tmp_path / "real_phone.mp4"
+    clean_mp4.write_bytes(ftyp + dirty_mdat + clean_moov)
+
+    clean_sig, _, _ = analyze_metadata_and_c2pa(clean_mp4, kind="video", original_filename="real_phone.mp4")
+    assert clean_sig.status != "flag"
+
+    # Trailing udta with explicit AI signature after mdat MUST still be detected
+    ai_moov = _mp4_box(b"moov", _mp4_box(b"udta", b"\x00\x00Made with Google AI"))
+    ai_mp4 = tmp_path / "ai_tail.mp4"
+    ai_mp4.write_bytes(ftyp + dirty_mdat + ai_moov)
+    ai_sig, _, _ = analyze_metadata_and_c2pa(ai_mp4, kind="video", original_filename="ai_tail.mp4")
+    assert ai_sig.status == "flag"
+
+
+def test_real_h264_video_without_fake_metadata_stays_ok(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    import pytest
+    from app.config import settings
+    from app.services.samples import _build_authentic_camera_image
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
+
+    monkeypatch.setattr(settings, "enable_hf_models", False)
+    still = tmp_path / "camera.jpg"
+    raw_bytes, _, _ = _build_authentic_camera_image()
+    still.write_bytes(raw_bytes)
+    out_mp4 = tmp_path / "real_camera.mp4"
+
+    proc = subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-y",
+            "-v",
+            "error",
+            "-loop",
+            "1",
+            "-i",
+            str(still),
+            "-t",
+            "1.5",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-crf",
+            "23",
+            str(out_mp4),
+        ],
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0 and out_mp4.exists()
+
+    res = client.post(
+        "/analyze",
+        files={"file": ("real_camera.mp4", out_mp4.read_bytes(), "video/mp4")},
+        data={"kind": "video"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["verdict"] == "ok"
+    assert body["fake_probability"] <= 0.25

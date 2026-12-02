@@ -1,5 +1,6 @@
 import json
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -8,41 +9,86 @@ from PIL import ExifTags, Image
 from app.config import settings
 from app.schemas import C2PAResult, Kind, Signal
 
-Image.MAX_IMAGE_PIXELS = settings.max_image_pixels
+Image.MAX_IMAGE_PIXELS = max(65_000_000, settings.max_image_pixels)
+_EXIFTOOL_BIN = shutil.which("exiftool")
+_SIPS_BIN = shutil.which("sips")
 
+# Unambiguous generator markers matched with word/token boundaries on metadata text (never raw compressed pixel bitstreams).
 AI_GENERATOR_SIGNATURES: List[Tuple[str, str]] = [
     ("midjourney", "Midjourney"),
     ("dall-e", "OpenAI DALL-E"),
+    ("dall·e", "OpenAI DALL-E"),
     ("dalle", "OpenAI DALL-E"),
     ("openai", "OpenAI Media Generator"),
-    ("sora", "OpenAI Sora"),
+    ("chatgpt", "OpenAI ChatGPT / GPT Image"),
+    ("gpt-image", "OpenAI GPT Image"),
+    ("openai sora", "OpenAI Sora"),
     ("stable diffusion", "Stable Diffusion"),
     ("automatic1111", "Stable Diffusion (A1111)"),
     ("comfyui", "ComfyUI Workflow"),
     ("invokeai", "InvokeAI"),
+    ("civitai", "Civitai / Stable Diffusion"),
     ("adobe firefly", "Adobe Firefly"),
-    ("firefly", "Adobe Firefly"),
+    ("generative fill", "Adobe Generative Fill"),
+    ("generative expand", "Adobe Generative Expand"),
     ("runwayml", "Runway Gen-2/Gen-3"),
-    ("runway", "Runway AI"),
+    ("runway ai", "Runway AI"),
+    ("runway gen-", "Runway Gen-2/Gen-3"),
     ("pika.art", "Pika Labs"),
     ("luma dream machine", "Luma Dream Machine"),
-    ("kling", "Kling AI Video"),
+    ("kling ai", "Kling AI Video"),
+    ("klingai", "Kling AI Video"),
     ("hailuo", "Hailuo Minimax AI"),
     ("heygen", "HeyGen Avatar"),
     ("d-id", "D-ID Talking Head"),
     ("synthesia", "Synthesia AI"),
     ("elevenlabs", "ElevenLabs Voice Clone"),
-    ("suno", "Suno AI Audio"),
-    ("udio", "Udio AI Audio"),
-    ("bark", "Suno Bark TTS"),
+    ("suno ai", "Suno AI Audio"),
+    ("suno.ai", "Suno AI Audio"),
+    ("udio ai", "Udio AI Audio"),
+    ("udio.com", "Udio AI Audio"),
+    ("suno bark", "Suno Bark TTS"),
     ("xtts", "Coqui XTTS Voice Clone"),
-    ("rvc", "Retrieval-based Voice Conversion"),
     ("flux.1", "Black Forest Labs FLUX"),
-    ("imagen", "Google Imagen / SynthID"),
+    ("black forest labs", "Black Forest Labs FLUX"),
+    ("ideogram", "Ideogram AI"),
+    ("recraft", "Recraft AI"),
+    ("leonardo.ai", "Leonardo AI"),
+    ("seedream", "ByteDance Seedream AI"),
+    ("made with google ai", "Google AI / SynthID"),
+    ("google generative ai", "Google Generative AI"),
+    ("google gemini", "Google Gemini AI"),
+    ("gemini ai", "Google Gemini AI"),
+    ("google imagen", "Google Imagen / SynthID"),
+    ("imagen 3", "Google Imagen / SynthID"),
+    ("imagen-3", "Google Imagen / SynthID"),
+    ("imagen 4", "Google Imagen / SynthID"),
+    ("imagen-4", "Google Imagen / SynthID"),
     ("synthid", "Google SynthID"),
+    ("galaxy ai", "Samsung Galaxy AI Edit"),
+    ("edited with galaxy ai", "Samsung Galaxy AI Edit"),
+    ("apple intelligence", "Apple Intelligence Image Playground"),
+    ("image playground", "Apple Image Playground"),
+    ("genmoji", "Apple Genmoji"),
+    ("remini", "Remini AI Enhancer"),
+    ("faceapp", "FaceApp AI"),
     ("trainedalgorithmicmedia", "IPTC TrainedAlgorithmicMedia"),
     ("compositewithtrainedalgorithmicmedia", "IPTC AI Composite"),
     ("c2pa.ai_generated", "C2PA AI Generated Assertion"),
+    ("c2pa.ai_generative_training", "C2PA AI Assertion"),
+    ("c2pa.ai_inference", "C2PA AI Inference Assertion"),
+]
+
+# Ambiguous single-word tool names matched ONLY in Software / Encoder / CreatorTool tags
+AI_TOOL_FIELD_SIGNATURES: List[Tuple[str, str]] = [
+    ("firefly", "Adobe Firefly"),
+    ("runway", "Runway AI"),
+    ("kling", "Kling AI Video"),
+    ("sora", "OpenAI Sora"),
+    ("suno", "Suno AI Audio"),
+    ("udio", "Udio AI Audio"),
+    ("bark", "Suno Bark TTS"),
+    ("rvc", "Retrieval-based Voice Conversion"),
 ]
 
 TRUSTED_CAMERA_MAKERS = [
@@ -59,6 +105,10 @@ TRUSTED_CAMERA_MAKERS = [
     "huawei",
     "gopro",
     "dji",
+    "oppo",
+    "oneplus",
+    "vivo",
+    "pixel",
 ]
 
 SOCIAL_RECOMPRESSION_HINTS = [
@@ -68,6 +118,118 @@ SOCIAL_RECOMPRESSION_HINTS = [
     "fb",
     "tiktok",
 ]
+
+
+def _match_ai_signatures(
+    text: str,
+    target: List[str],
+    signatures: List[Tuple[str, str]] = AI_GENERATOR_SIGNATURES,
+) -> None:
+    if not text:
+        return
+    lower = text.lower()
+    for needle, label in signatures:
+        pattern = r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])"
+        if re.search(pattern, lower) and label not in target:
+            target.append(label)
+
+
+def _extract_metadata_regions(file_path: Path) -> bytes:
+    """
+    Read container metadata regions while skipping entropy-coded JPEG SOS, PNG IDAT,
+    and ISO-BMFF mdat payloads so random compressed pixel/video bytes never cause
+    false-positive keyword collisions.
+    """
+    try:
+        size = file_path.stat().st_size
+        with file_path.open("rb") as f:
+            head = f.read(min(size, 524288))
+            tail = b""
+            if size > 524288:
+                f.seek(max(0, size - 262144))
+                tail = f.read(262144)
+    except Exception:
+        return b""
+
+    # JPEG container: only inspect APP/COM/DQT segments before SOS (\xff\xda) and after EOI (\xff\xd9)
+    if head.startswith(b"\xff\xd8"):
+        parts: List[bytes] = []
+        sos_idx = head.find(b"\xff\xda")
+        parts.append(head[:sos_idx] if sos_idx != -1 else head)
+        if tail:
+            eoi_idx = tail.rfind(b"\xff\xd9")
+            if eoi_idx != -1 and eoi_idx + 2 < len(tail):
+                parts.append(tail[eoi_idx + 2 :])
+        elif sos_idx != -1:
+            eoi_idx = head.rfind(b"\xff\xd9")
+            if eoi_idx != -1 and eoi_idx + 2 < len(head):
+                parts.append(head[eoi_idx + 2 :])
+        return b"\n".join(parts)
+
+    # PNG container: skip compressed IDAT pixel payload
+    if head.startswith(b"\x89PNG"):
+        idat_idx = head.find(b"IDAT")
+        iend_idx = tail.rfind(b"IEND")
+        parts = [head[: max(8, idat_idx - 4)] if idat_idx != -1 else head]
+        if tail and iend_idx != -1:
+            parts.append(tail[max(0, iend_idx - 4096) :])
+        return b"\n".join(parts)
+
+    # ISO BMFF (MP4 / MOV / HEIC): walk top-level atoms and exclude mdat bulk media payloads
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        parts = []
+        collected = 0
+        max_collect = 4 * 1024 * 1024
+        try:
+            with file_path.open("rb") as f:
+                offset = 0
+                atom_count = 0
+                while offset + 8 <= size and collected < max_collect and atom_count < 512:
+                    f.seek(offset)
+                    hdr = f.read(16)
+                    if len(hdr) < 8:
+                        break
+                    box_size = int.from_bytes(hdr[:4], "big")
+                    box_type = hdr[4:8]
+                    hdr_len = 8
+                    if box_size == 1:
+                        if len(hdr) < 16:
+                            break
+                        box_size = int.from_bytes(hdr[8:16], "big")
+                        hdr_len = 16
+                    elif box_size == 0:
+                        box_size = size - offset
+                    if box_size < hdr_len or box_size > size - offset:
+                        break
+                    if box_type not in (b"mdat", b"free", b"skip", b"wide"):
+                        payload_offset = offset + hdr_len
+                        payload_len = box_size - hdr_len
+                        budget = max_collect - collected
+                        if payload_len <= min(1048576, budget):
+                            f.seek(payload_offset)
+                            chunk = f.read(payload_len)
+                            parts.append(hdr[:hdr_len] + chunk)
+                            collected += len(chunk)
+                        else:
+                            chunk_cap = min(524288, budget // 2)
+                            if chunk_cap > 0:
+                                f.seek(payload_offset)
+                                front = f.read(chunk_cap)
+                                tail_start = max(payload_offset + len(front), offset + box_size - chunk_cap)
+                                f.seek(tail_start)
+                                back = f.read(offset + box_size - tail_start)
+                                parts.append(hdr[:hdr_len] + front + b"\n" + back)
+                                collected += len(front) + len(back)
+                    offset += box_size
+                    atom_count += 1
+        except Exception:
+            parts = []
+        if parts:
+            return b"\n".join(parts)
+        mdat_idx = head.find(b"mdat")
+        return head[: max(0, mdat_idx - 4)] if mdat_idx != -1 else head
+
+    return head + (b"\n" + tail if tail else b"")
 
 
 def _probe_ffprobe(file_path: Path) -> Dict[str, Any]:
@@ -99,9 +261,11 @@ def _probe_ffprobe(file_path: Path) -> Dict[str, Any]:
 
 
 def _probe_exiftool(file_path: Path) -> Dict[str, Any]:
+    if not _EXIFTOOL_BIN:
+        return {}
     try:
         proc = subprocess.run(
-            ["exiftool", "-j", "-n", "--", str(file_path.resolve())],
+            [_EXIFTOOL_BIN, "-j", "-n", "--", str(file_path.resolve())],
             capture_output=True,
             text=True,
             timeout=10,
@@ -116,7 +280,60 @@ def _probe_exiftool(file_path: Path) -> Dict[str, Any]:
                 return item
     except Exception:
         pass
-    return _extract_image_exif(file_path)
+    return {}
+
+
+def _probe_sips_exif(file_path: Path) -> Dict[str, Any]:
+    if not _SIPS_BIN:
+        return {}
+    try:
+        proc = subprocess.run(
+            [
+                _SIPS_BIN,
+                "-g",
+                "make",
+                "-g",
+                "model",
+                "-g",
+                "software",
+                "-g",
+                "pixelWidth",
+                "-g",
+                "pixelHeight",
+                str(file_path.resolve()),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return {}
+        exif_tags: Dict[str, str] = {}
+        out: Dict[str, Any] = {}
+        for line in proc.stdout.splitlines():
+            if ":" not in line:
+                continue
+            k, v = line.split(":", 1)
+            k = k.strip()
+            v = v.strip()
+            if not v or v == "<nil>":
+                continue
+            if k == "make":
+                exif_tags["Make"] = v
+            elif k == "model":
+                exif_tags["Model"] = v
+            elif k == "software":
+                exif_tags["Software"] = v
+            elif k == "pixelWidth" and v.isdigit():
+                out["width"] = int(v)
+            elif k == "pixelHeight" and v.isdigit():
+                out["height"] = int(v)
+        if exif_tags:
+            out["exif_tags"] = exif_tags
+        return out
+    except Exception:
+        return {}
 
 
 def _scan_raw_binary_markers(file_path: Path) -> Dict[str, Any]:
@@ -128,31 +345,39 @@ def _scan_raw_binary_markers(file_path: Path) -> Dict[str, Any]:
         "issuer_hint": None,
     }
     try:
-        size = file_path.stat().st_size
-        with file_path.open("rb") as f:
-            head = f.read(min(size, 262144))
-            tail = b""
-            if size > 262144:
-                f.seek(max(0, size - 262144))
-                tail = f.read(262144)
-        blob = head + b"\n" + tail
-        lower_blob = blob.lower()
+        meta_blob = _extract_metadata_regions(file_path)
+        if not meta_blob:
+            return findings
+        lower_blob = meta_blob.lower()
 
-        if b"c2pa" in lower_blob or b"jumb" in lower_blob or b"c2ma" in lower_blob or b"c2cl" in lower_blob:
+        # Require structural JUMBF/C2PA evidence rather than accidental 4-byte overlap
+        if (
+            b"urn:c2pa" in lower_blob
+            or b"c2pa.assertions" in lower_blob
+            or b"c2pa.claim" in lower_blob
+            or b"c2pa.ai_generated" in lower_blob
+            or b"contentcredentials" in lower_blob
+            or bool(re.search(rb"jumb.{0,48}(c2pa|c2ma|c2cl|c2cs)", lower_blob, re.DOTALL))
+        ):
             findings["has_jumb_c2pa_box"] = True
 
-        if b"negative prompt:" in lower_blob or (b"steps: " in lower_blob and b"sampler: " in lower_blob):
+        # Extract printable ASCII/UTF-8 text strings only so binary noise is ignored
+        printable_runs = b"\n".join(re.findall(rb"[\x20-\x7e]{6,}", meta_blob))
+        printable_text = printable_runs.decode("utf-8", errors="ignore")
+        lower_text = printable_text.lower()
+
+        if "negative prompt:" in lower_text or ("steps: " in lower_text and "sampler: " in lower_text):
             findings["has_sd_parameters_chunk"] = True
             findings["matched_ai_generators"].append("Stable Diffusion / ComfyUI Prompt Parameters")
 
-        for needle, label in AI_GENERATOR_SIGNATURES:
-            if needle.encode("utf-8") in lower_blob:
-                if label not in findings["matched_ai_generators"]:
-                    findings["matched_ai_generators"].append(label)
+        _match_ai_signatures(printable_text, findings["matched_ai_generators"])
 
-        m = re.search(rb"digitalsourcetype[^>]{0,80}(trainedalgorithmicmedia|algorithmicmedia|digitalcapture)", lower_blob)
+        m = re.search(
+            r"digitalsourcetype[^>]{0,80}(trainedalgorithmicmedia|algorithmicmedia|digitalcapture)",
+            lower_text,
+        )
         if m:
-            findings["xmp_digital_source_type"] = m.group(1).decode("utf-8", errors="ignore")
+            findings["xmp_digital_source_type"] = m.group(1)
     except Exception:
         pass
 
@@ -180,13 +405,28 @@ def _inspect_c2pa(file_path: Path, raw_findings: Dict[str, Any]) -> C2PAResult:
             k in lower_json
             for k in [
                 "trainedalgorithmicmedia",
+                "compositewithtrainedalgorithmicmedia",
                 "c2pa.ai_generated",
+                "c2pa.ai_generative_training",
+                "c2pa.ai_inference",
                 "dall-e",
+                "chatgpt",
+                "gpt-image",
                 "firefly",
                 "midjourney",
                 "sora",
                 "stable diffusion",
                 "openai",
+                "google imagen",
+                "imagen 3",
+                "imagen-3",
+                "imagen 4",
+                "synthid",
+                "google ai",
+                "galaxy ai",
+                "flux.1",
+                "black forest labs",
+                "ideogram",
             ]
         )
         trusted_capture = bool(is_valid and not is_ai and ("digitalcapture" in lower_json or issuer))
@@ -227,6 +467,7 @@ def _inspect_c2pa(file_path: Path, raw_findings: Dict[str, Any]) -> C2PAResult:
 
 
 def _extract_image_exif(file_path: Path) -> Dict[str, Any]:
+    Image.MAX_IMAGE_PIXELS = max(65_000_000, settings.max_image_pixels)
     exif_info: Dict[str, Any] = {}
     try:
         with Image.open(file_path) as img:
@@ -250,16 +491,20 @@ def _extract_image_exif(file_path: Path) -> Dict[str, Any]:
                     decoded[str(tag_name)] = str(val)[:250]
                 exif_info["exif_tags"] = decoded
     except Exception:
-        pass
+        sips_data = _probe_sips_exif(file_path)
+        if sips_data:
+            exif_info.update(sips_data)
     return exif_info
 
 
 def analyze_metadata_and_c2pa(file_path: Path, kind: Kind, original_filename: str = "") -> Tuple[Signal, C2PAResult, Dict[str, Any]]:
     raw_findings = _scan_raw_binary_markers(file_path)
     c2pa_res = _inspect_c2pa(file_path, raw_findings)
-    ffprobe_data = _probe_ffprobe(file_path)
+    ffprobe_data = _probe_ffprobe(file_path) if kind in ("video", "audio") else {}
     exiftool_data = _probe_exiftool(file_path)
     exif_data = _extract_image_exif(file_path) if kind == "image" else exiftool_data
+    if kind == "image" and not exiftool_data:
+        exiftool_data = exif_data
 
     exif_tags = exif_data.get("exif_tags", exiftool_data) if isinstance(exif_data, dict) else {}
     make = str(exif_tags.get("Make", exiftool_data.get("Make", ""))).strip()
@@ -270,10 +515,21 @@ def analyze_metadata_and_c2pa(file_path: Path, kind: Kind, original_filename: st
     encoder = str(format_tags.get("encoder", format_tags.get("software", ""))).strip()
 
     ai_generators = list(raw_findings.get("matched_ai_generators", []))
-    combined_meta_str = f"{make} {model} {software} {encoder} {json.dumps(exif_data)} {json.dumps(exiftool_data)}".lower()
-    for needle, label in AI_GENERATOR_SIGNATURES:
-        if needle in combined_meta_str and label not in ai_generators:
-            ai_generators.append(label)
+    combined_meta_str = f"{make} {model} {software} {encoder} {json.dumps(exif_data)} {json.dumps(exiftool_data)} {json.dumps(format_tags)}"
+    _match_ai_signatures(combined_meta_str, ai_generators)
+    tool_fields_str = " ".join(
+        str(v)
+        for v in (
+            software,
+            encoder,
+            exif_tags.get("CreatorTool", ""),
+            exiftool_data.get("CreatorTool", ""),
+            format_tags.get("comment", ""),
+            c2pa_res.generator_tool or "",
+        )
+        if v
+    )
+    _match_ai_signatures(tool_fields_str, ai_generators, AI_TOOL_FIELD_SIGNATURES)
 
     fname_lower = (original_filename or file_path.name).lower()
     social_stripped = any(h in fname_lower for h in SOCIAL_RECOMPRESSION_HINTS)
